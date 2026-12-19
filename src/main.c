@@ -1,14 +1,15 @@
 /*
  * CG2271 mini project, ported from Keil RTX5 to Zephyr.
  *
- * The RTOS calls go through Zephyr's CMSIS-RTOS v2 API layer. UART1 and
- * the LEDs are handled by Zephyr's UART and GPIO drivers; the TPM (PWM) is
- * still driven through the MKL25Z4 registers directly.
+ * The RTOS calls go through Zephyr's CMSIS-RTOS v2 API layer. UART1, the
+ * LEDs and the wheels are handled by Zephyr's UART, GPIO and PWM drivers.
+ * The buzzer (TPM1) is still driven through the MKL25Z4 registers directly.
  */
 
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/pwm.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/portability/cmsis_os2.h>
 #include <fsl_device_registers.h>
@@ -20,18 +21,15 @@
 // The LED pins are listed in boards/frdm_kl25z.overlay, in the order they are lit:
 // red   PTC11, PTC10, PTC6, PTC5, PTC4, PTC3, PTC0, PTC7
 // green PTC9, PTC8, PTA5, PTA4, PTA12, PTD4, PTA2, PTA1
-#define LED_NODE DT_PATH(zephyr_user)
+#define USER_NODE DT_PATH(zephyr_user)
 
 #define BUZZER_PIN 0 // Port B Pin 0 -> TPM1_CH0
 
-#define LEFT_FRONT_WHEEL_PIN1 2 // Port B Pin 2 -> TPM2_CH0
-#define LEFT__FRONT_WHEEL_PIN2 3 // Port B Pin 3 -> TPM2_CH1
-#define RIGHT__FRONT_WHEEL_PIN1 29 // Port E Pin 29 -> TPM0_CH2
-#define RIGHT__FRONT_WHEEL_PIN2 30 // Port E Pin 30 -> TPM0_CH3
-#define LEFT_BACK_WHEEL_PIN1 31 // Port E Pin 31 -> TPM0_CH4
-#define LEFT_BACK_WHEEL_PIN2 1 // Port C Pin 1 -> TPM0_CH0
-#define RIGHT_BACK_WHEEL_PIN1 2 // Port C Pin 2 -> TPM0_CH1
-#define RIGHT_BACK_WHEEL_PIN2 5 // Port D Pin 5 -> TPM0_CH5
+// The wheel PWM pins are listed in boards/frdm_kl25z.overlay, named by timer channel:
+// left front wheel  PTB2  -> TPM2_CH0, PTB3  -> TPM2_CH1
+// right front wheel PTE29 -> TPM0_CH2, PTE30 -> TPM0_CH3
+// left back wheel   PTE31 -> TPM0_CH4, PTC1  -> TPM0_CH0
+// right back wheel  PTC2  -> TPM0_CH1, PTD5  -> TPM0_CH5
 
 // UART1: RX on Port E Pin 1 at 9600 baud, set in boards/frdm_kl25z.overlay
 static const struct device *const uart1_dev = DEVICE_DT_GET(DT_NODELABEL(uart1));
@@ -85,14 +83,27 @@ int melody_connected[] = {C, b, g, C, b, e, C, c, g, a, C};
 int melody_finish[] = {g, a};
 
 static const struct gpio_dt_spec red_LED[] = {
-        DT_FOREACH_PROP_ELEM_SEP(LED_NODE, red_gpios, GPIO_DT_SPEC_GET_BY_IDX, (,))
+        DT_FOREACH_PROP_ELEM_SEP(USER_NODE, red_gpios, GPIO_DT_SPEC_GET_BY_IDX, (,))
 };
 static const struct gpio_dt_spec green_LED[] = {
-        DT_FOREACH_PROP_ELEM_SEP(LED_NODE, green_gpios, GPIO_DT_SPEC_GET_BY_IDX, (,))
+        DT_FOREACH_PROP_ELEM_SEP(USER_NODE, green_gpios, GPIO_DT_SPEC_GET_BY_IDX, (,))
 };
 
 BUILD_ASSERT(ARRAY_SIZE(red_LED) == NUM_LEDS, "the overlay must list 8 red LEDs");
 BUILD_ASSERT(ARRAY_SIZE(green_LED) == NUM_LEDS, "the overlay must list 8 green LEDs");
+
+static const struct pwm_dt_spec pwm0_ch[] = {
+        PWM_DT_SPEC_GET_BY_NAME(USER_NODE, tpm0_ch0),
+        PWM_DT_SPEC_GET_BY_NAME(USER_NODE, tpm0_ch1),
+        PWM_DT_SPEC_GET_BY_NAME(USER_NODE, tpm0_ch2),
+        PWM_DT_SPEC_GET_BY_NAME(USER_NODE, tpm0_ch3),
+        PWM_DT_SPEC_GET_BY_NAME(USER_NODE, tpm0_ch4),
+        PWM_DT_SPEC_GET_BY_NAME(USER_NODE, tpm0_ch5),
+};
+static const struct pwm_dt_spec pwm2_ch[] = {
+        PWM_DT_SPEC_GET_BY_NAME(USER_NODE, tpm2_ch0),
+        PWM_DT_SPEC_GET_BY_NAME(USER_NODE, tpm2_ch1),
+};
 
 // The GPIO driver sets the port clock, the pin mux and the direction. All LEDs start off.
 void initGPIO(void) {
@@ -111,108 +122,6 @@ void initGPIO(void) {
         }
         gpio_pin_configure_dt(&green_LED[i], GPIO_OUTPUT_INACTIVE);
     }
-}
-
-void initPWM(void) {
-
-    //Enable clock for Ports A, B and E
-    SIM->SCGC5 |= ((SIM_SCGC5_PORTD_MASK) | (SIM_SCGC5_PORTB_MASK) | (SIM_SCGC5_PORTE_MASK) | (SIM_SCGC5_PORTC_MASK));
-
-    //Clear PTB0_Pin and PTB1_Pin settings and configure as PWM
-    PORTB->PCR[BUZZER_PIN] &= ~PORT_PCR_MUX_MASK;
-    PORTB->PCR[BUZZER_PIN] |= PORT_PCR_MUX(3);
-
-    // Same for left front wheel
-    PORTB->PCR[LEFT_FRONT_WHEEL_PIN1] &= ~PORT_PCR_MUX_MASK;
-    PORTB->PCR[LEFT_FRONT_WHEEL_PIN1] |= PORT_PCR_MUX(3);
-    PORTB->PCR[LEFT__FRONT_WHEEL_PIN2] &= ~PORT_PCR_MUX_MASK;
-    PORTB->PCR[LEFT__FRONT_WHEEL_PIN2] |= PORT_PCR_MUX(3);
-
-    // Same for right front wheel
-    PORTE->PCR[RIGHT__FRONT_WHEEL_PIN1] &= ~PORT_PCR_MUX_MASK;
-    PORTE->PCR[RIGHT__FRONT_WHEEL_PIN1] |= PORT_PCR_MUX(3);
-    PORTE->PCR[RIGHT__FRONT_WHEEL_PIN2] &= ~PORT_PCR_MUX_MASK;
-    PORTE->PCR[RIGHT__FRONT_WHEEL_PIN2] |= PORT_PCR_MUX(3);
-
-    // same for left back wheel
-    PORTE->PCR[LEFT_BACK_WHEEL_PIN1] &= ~PORT_PCR_MUX_MASK;
-    PORTE->PCR[LEFT_BACK_WHEEL_PIN1] |= PORT_PCR_MUX(3);
-    PORTC->PCR[LEFT_BACK_WHEEL_PIN2] &= ~PORT_PCR_MUX_MASK;
-    PORTC->PCR[LEFT_BACK_WHEEL_PIN2] |= PORT_PCR_MUX(4);
-
-    // same for right back wheel
-    PORTC->PCR[RIGHT_BACK_WHEEL_PIN1] &= ~PORT_PCR_MUX_MASK;
-    PORTC->PCR[RIGHT_BACK_WHEEL_PIN1] |= PORT_PCR_MUX(4);
-    PORTD->PCR[RIGHT_BACK_WHEEL_PIN2] &= ~PORT_PCR_MUX_MASK;
-    PORTD->PCR[RIGHT_BACK_WHEEL_PIN2] |= PORT_PCR_MUX(4);
-
-    //Enable clock for TPM0, TPM1 and TPM2
-    SIM->SCGC6 |= ((SIM_SCGC6_TPM0_MASK) | (SIM_SCGC6_TPM1_MASK) | (SIM_SCGC6_TPM2_MASK));
-
-    //Clear the TPMSRC bits and set the clock source as MCGFLLCLK clock or MCGPLLCLK/2
-    SIM->SOPT2 &= ~SIM_SOPT2_TPMSRC_MASK;
-    SIM->SOPT2 |= SIM_SOPT2_TPMSRC(1);
-
-    TPM0->MOD = 0;
-    TPM0->CONTROLS[0].CnV = 0;
-    TPM0->CONTROLS[1].CnV = 0;
-    TPM0->CONTROLS[2].CnV = 0;
-    TPM0->CONTROLS[3].CnV = 0;
-    TPM0->CONTROLS[4].CnV = 0;
-    TPM0->CONTROLS[5].CnV = 0;
-
-    TPM1->MOD = 0;
-    TPM1->CONTROLS[0].CnV = 0;
-
-    TPM2->MOD = 0;
-    TPM2->CONTROLS[0].CnV = 0;
-    TPM2->CONTROLS[1].CnV = 0;
-
-    //Increment on every LPTPM counter clock, set pre-scaling to 128 and operate in count up
-    TPM0->SC &= ~((TPM_SC_CMOD_MASK) | (TPM_SC_PS_MASK));
-    TPM0->SC |= (TPM_SC_CMOD(1)) | (TPM_SC_PS(7));
-    TPM0->SC &= ~(TPM_SC_CPWMS_MASK);
-
-    //Increment on every LPTPM counter clock, set pre-scaling to 128 and operate in count up
-    TPM1->SC &= ~((TPM_SC_CMOD_MASK) | (TPM_SC_PS_MASK));
-    TPM1->SC |= (TPM_SC_CMOD(1)) | (TPM_SC_PS(7));
-    TPM1->SC &= ~(TPM_SC_CPWMS_MASK);
-
-    //Increment on every LPTPM counter clock, set pre-scaling to 128 and operate in count up
-    TPM2->SC &= ~((TPM_SC_CMOD_MASK) | (TPM_SC_PS_MASK));
-    TPM2->SC |= (TPM_SC_CMOD(1)) | (TPM_SC_PS(7));
-    TPM2->SC &= ~(TPM_SC_CPWMS_MASK);
-
-    //Set as edge-aligned PWM with high true pulses
-    TPM0->CONTROLS[0].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM0->CONTROLS[0].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
-
-    TPM0->CONTROLS[1].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM0->CONTROLS[1].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
-
-    TPM0->CONTROLS[2].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM0->CONTROLS[2].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
-
-    TPM0->CONTROLS[3].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM0->CONTROLS[3].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
-
-    TPM0->CONTROLS[4].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM0->CONTROLS[4].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
-
-    TPM0->CONTROLS[5].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM0->CONTROLS[5].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
-
-
-    //Set as edge-aligned PWM with high true pulses
-    TPM1->CONTROLS[0].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM1->CONTROLS[0].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
-
-    //Set as edge-aligned PWM with high true pulses
-    TPM2->CONTROLS[0].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM2->CONTROLS[0].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
-
-    TPM2->CONTROLS[1].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM2->CONTROLS[1].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
 }
 
 // Called by Zephyr's UART driver from the UART1 interrupt
@@ -279,34 +188,35 @@ int modValue(int freq) {
     return (375000 / freq) - 1;
 }
 
+// The driver writes these two counts to MOD and CnV, as the register code did
+void movePWM(const struct pwm_dt_spec *pwm, int duty_cycle) {
+    int mod = modValue(motor_frequency);
+
+    pwm_set_cycles(pwm->dev, pwm->channel, mod, mod * duty_cycle / 100, pwm->flags);
+}
+
 void movePWM0_CH0(int duty_cycle) {
-    TPM0->MOD = modValue(motor_frequency);
-    TPM0->CONTROLS[0].CnV = modValue(motor_frequency) * duty_cycle / 100;
+    movePWM(&pwm0_ch[0], duty_cycle);
 }
 
 void movePWM0_CH1(int duty_cycle) {
-    TPM0->MOD = modValue(motor_frequency);
-    TPM0->CONTROLS[1].CnV = modValue(motor_frequency) * duty_cycle / 100;
+    movePWM(&pwm0_ch[1], duty_cycle);
 }
 
 void movePWM0_CH2(int duty_cycle) {
-    TPM0->MOD = modValue(motor_frequency);
-    TPM0->CONTROLS[2].CnV = modValue(motor_frequency) * duty_cycle / 100;
+    movePWM(&pwm0_ch[2], duty_cycle);
 }
 
 void movePWM0_CH3(int duty_cycle) {
-    TPM0->MOD = modValue(motor_frequency);
-    TPM0->CONTROLS[3].CnV = modValue(motor_frequency) * duty_cycle / 100;
+    movePWM(&pwm0_ch[3], duty_cycle);
 }
 
 void movePWM0_CH4(int duty_cycle) {
-    TPM0->MOD = modValue(motor_frequency);
-    TPM0->CONTROLS[4].CnV = modValue(motor_frequency) * duty_cycle / 100;
+    movePWM(&pwm0_ch[4], duty_cycle);
 }
 
 void movePWM0_CH5(int duty_cycle) {
-    TPM0->MOD = modValue(motor_frequency);
-    TPM0->CONTROLS[5].CnV = modValue(motor_frequency) * duty_cycle / 100;
+    movePWM(&pwm0_ch[5], duty_cycle);
 }
 
 void generateSound(int freq) {
@@ -322,13 +232,53 @@ void generateSound(int freq) {
 
 
 void movePWM2_CH0(int duty_cycle) {
-    TPM2->MOD = modValue(motor_frequency);
-    TPM2->CONTROLS[0].CnV = modValue(motor_frequency) * duty_cycle / 100;
+    movePWM(&pwm2_ch[0], duty_cycle);
 }
 
 void movePWM2_CH1(int duty_cycle) {
-    TPM2->MOD = modValue(motor_frequency);
-    TPM2->CONTROLS[1].CnV = modValue(motor_frequency) * duty_cycle / 100;
+    movePWM(&pwm2_ch[1], duty_cycle);
+}
+
+// The driver sets up TPM0 and TPM2 from the devicetree: clock gates, pin mux and
+// prescaler. The buzzer on TPM1 is still set up here through the registers.
+void initPWM(void) {
+    //Enable clock for Port B
+    SIM->SCGC5 |= SIM_SCGC5_PORTB_MASK;
+
+    //Clear PTB0_Pin settings and configure as PWM
+    PORTB->PCR[BUZZER_PIN] &= ~PORT_PCR_MUX_MASK;
+    PORTB->PCR[BUZZER_PIN] |= PORT_PCR_MUX(3);
+
+    //Enable clock for TPM1. Its clock source (TPMSRC) is already set by Zephyr's SoC code.
+    SIM->SCGC6 |= SIM_SCGC6_TPM1_MASK;
+
+    TPM1->MOD = 0;
+    TPM1->CONTROLS[0].CnV = 0;
+
+    //Increment on every LPTPM counter clock, set pre-scaling to 128 and operate in count up
+    TPM1->SC &= ~((TPM_SC_CMOD_MASK) | (TPM_SC_PS_MASK));
+    TPM1->SC |= (TPM_SC_CMOD(1)) | (TPM_SC_PS(7));
+    TPM1->SC &= ~(TPM_SC_CPWMS_MASK);
+
+    //Set as edge-aligned PWM with high true pulses
+    TPM1->CONTROLS[0].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
+    TPM1->CONTROLS[0].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
+
+    // Start every wheel output at 0% duty, so the motor pins are driven low from
+    // the start, as they were when the register code set every CnV to 0.
+    for (int i = 0; i < ARRAY_SIZE(pwm0_ch); i++) {
+        if (!pwm_is_ready_dt(&pwm0_ch[i])) {
+            return;
+        }
+        movePWM(&pwm0_ch[i], 0);
+    }
+
+    for (int i = 0; i < ARRAY_SIZE(pwm2_ch); i++) {
+        if (!pwm_is_ready_dt(&pwm2_ch[i])) {
+            return;
+        }
+        movePWM(&pwm2_ch[i], 0);
+    }
 }
 
 // Need to be higher priority than normal tone

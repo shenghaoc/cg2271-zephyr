@@ -165,4 +165,5 @@
 &tpm2 {
 	clocks = <&sim KINETIS_SIM_CLOCK(TPM_COUNTER_CLK, 0x103c, 26)>;
 	prescaler = <128>;
+	status = "okay";
 };
