@@ -1,38 +1,26 @@
 /*
  * CG2271 mini project, ported from Keil RTX5 to Zephyr.
  *
- * The RTOS calls go through Zephyr's CMSIS-RTOS v2 API layer. UART1 is
- * handled by Zephyr's UART driver; GPIO and TPM are still driven through
- * the MKL25Z4 registers directly.
+ * The RTOS calls go through Zephyr's CMSIS-RTOS v2 API layer. UART1 and
+ * the LEDs are handled by Zephyr's UART and GPIO drivers; the TPM (PWM) is
+ * still driven through the MKL25Z4 registers directly.
  */
 
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/portability/cmsis_os2.h>
 #include <fsl_device_registers.h>
 
 #define MSG_COUNT 1
 
-#define RED_LED_0 11 // Port C Pin 11
-#define RED_LED_1 10 // Port C Pin 10
-#define RED_LED_2 6 // Port C Pin 6
-#define RED_LED_3 5 // Port C Pin 5
-#define RED_LED_4 4 // Port C Pin 4
-#define RED_LED_5 3 // Port C Pin 3
-#define RED_LED_6 0 // Port C Pin 0
-#define RED_LED_7 7 // Port C Pin 7
+#define NUM_LEDS 8 // per row
 
-#define GREEN_LED_0 9 // Port C Pin 9
-#define GREEN_LED_1 8 // Port C Pin 8
-#define GREEN_LED_2 5 // Port A Pin 5
-#define GREEN_LED_3 4 // Port A Pin 4
-#define GREEN_LED_4 12 // Port A Pin 12
-#define GREEN_LED_5 4 // Port D Pin 4
-#define GREEN_LED_6 2 // Port A Pin 2
-#define GREEN_LED_7 1 // Port A Pin 1
-
-#define MASK(x) (1 << (x))
+// The LED pins are listed in boards/frdm_kl25z.overlay, in the order they are lit:
+// red   PTC11, PTC10, PTC6, PTC5, PTC4, PTC3, PTC0, PTC7
+// green PTC9, PTC8, PTA5, PTA4, PTA12, PTD4, PTA2, PTA1
+#define LED_NODE DT_PATH(zephyr_user)
 
 #define BUZZER_PIN 0 // Port B Pin 0 -> TPM1_CH0
 
@@ -96,42 +84,32 @@ int melody_connecting[] = {a, g};
 int melody_connected[] = {C, b, g, C, b, e, C, c, g, a, C};
 int melody_finish[] = {g, a};
 
-// CCAAADAA
-GPIO_Type *green_LED_PT[] = {PTC, PTC, PTA, PTA, PTA, PTD, PTA, PTA};
-PORT_Type *green_LED_PORT[] = {PORTC, PORTC, PORTA, PORTA, PORTA, PORTD, PORTA, PORTA};
-int green_LED[] = {GREEN_LED_0, GREEN_LED_1, GREEN_LED_2, GREEN_LED_3, GREEN_LED_4, GREEN_LED_5, GREEN_LED_6,
-                   GREEN_LED_7};
-int red_LED[] = {RED_LED_0, RED_LED_1, RED_LED_2, RED_LED_3, RED_LED_4, RED_LED_5, RED_LED_6, RED_LED_7};
+static const struct gpio_dt_spec red_LED[] = {
+        DT_FOREACH_PROP_ELEM_SEP(LED_NODE, red_gpios, GPIO_DT_SPEC_GET_BY_IDX, (,))
+};
+static const struct gpio_dt_spec green_LED[] = {
+        DT_FOREACH_PROP_ELEM_SEP(LED_NODE, green_gpios, GPIO_DT_SPEC_GET_BY_IDX, (,))
+};
 
+BUILD_ASSERT(ARRAY_SIZE(red_LED) == NUM_LEDS, "the overlay must list 8 red LEDs");
+BUILD_ASSERT(ARRAY_SIZE(green_LED) == NUM_LEDS, "the overlay must list 8 green LEDs");
+
+// The GPIO driver sets the port clock, the pin mux and the direction. All LEDs start off.
 void initGPIO(void) {
-    // Enable Clock to PORTA, PORTC and PORTD
-    SIM->SCGC5 |= ((SIM_SCGC5_PORTA_MASK) | (SIM_SCGC5_PORTC_MASK) | (SIM_SCGC5_PORTD_MASK));
-
-    // Configure MUX settings to make all pins GPIO
-    // Using the 2 rows at lower right
-
     // First row
-    for (int i = 0; i < 8; i++) {
-        PORTC->PCR[red_LED[i]] &= ~PORT_PCR_MUX_MASK;
-        PORTC->PCR[red_LED[i]] |= PORT_PCR_MUX(1);
+    for (int i = 0; i < NUM_LEDS; i++) {
+        if (!gpio_is_ready_dt(&red_LED[i])) {
+            return;
+        }
+        gpio_pin_configure_dt(&red_LED[i], GPIO_OUTPUT_INACTIVE);
     }
 
     // Second row
-    for (int i = 0; i < 8; i++) {
-        green_LED_PORT[i]->PCR[green_LED[i]] &= ~PORT_PCR_MUX_MASK;
-        green_LED_PORT[i]->PCR[green_LED[i]] |= PORT_PCR_MUX(1);
-    }
-
-    // Set Data Direction Registers for PortB and PortD
-
-    // First row
-    for (int i = 0; i < 8; i++) {
-        PTC->PDDR |= MASK(red_LED[i]);
-    }
-
-    // Second row
-    for (int i = 0; i < 8; i++) {
-        green_LED_PT[i]->PDDR |= MASK(green_LED[i]);
+    for (int i = 0; i < NUM_LEDS; i++) {
+        if (!gpio_is_ready_dt(&green_LED[i])) {
+            return;
+        }
+        gpio_pin_configure_dt(&green_LED[i], GPIO_OUTPUT_INACTIVE);
     }
 }
 
@@ -288,28 +266,10 @@ void initUART1(void) {
 
 // flash entire rows
 void led_control(enum color_t color, enum state_t state) {
-    if (state == led_on) {
-        if (color == Red) {
-            // all Cs
-            for (int i = 0; i < 8; i++) {
-                PTC->PSOR = MASK(red_LED[i]);
-            }
-        } else if (color == Green) {
-            for (int i = 0; i < 8; i++) {
-                green_LED_PT[i]->PSOR = MASK(green_LED[i]);
-            }
-        }
-    } else {
-        if (color == Red) {
-            // all Cs
-            for (int i = 0; i < 8; i++) {
-                PTC->PCOR = MASK(red_LED[i]);
-            }
-        } else if (color == Green) {
-            for (int i = 0; i < 8; i++) {
-                green_LED_PT[i]->PCOR = MASK(green_LED[i]);
-            }
-        }
+    const struct gpio_dt_spec *row = (color == Red) ? red_LED : green_LED;
+
+    for (int i = 0; i < NUM_LEDS; i++) {
+        gpio_pin_set_dt(&row[i], state == led_on);
     }
 }
 
@@ -429,7 +389,7 @@ void green_thread(void *argument) {
             led_control(Green, led_off);
             osDelay(1000);
             i = (i + 1) % 8;
-            green_LED_PT[i]->PSOR = MASK(green_LED[i]);
+            gpio_pin_set_dt(&green_LED[i], 1);
             osDelay(1000);
         } else {
             // always on

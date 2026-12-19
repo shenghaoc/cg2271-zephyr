@@ -6,7 +6,8 @@
 
 - RTOS calls still use the CMSIS-RTOS v2 API, now provided by Zephyr's portability layer (`CONFIG_CMSIS_RTOS_V2`).
 - UART1 (the command input) is described in `boards/frdm_kl25z.overlay` and received through Zephyr's UART driver.
-- GPIO and TPM (PWM) are still driven through the MKL25Z4 registers directly.
+- The 16 LEDs are listed in the overlay and switched through Zephyr's GPIO driver.
+- The TPM (PWM) for the wheels and the buzzer is still driven through the MKL25Z4 registers directly.
 - The overlay turns off the board peripherals that share the car's pins, including the UART0 console: PTA1/PTA2 drive two of the green LEDs.
 
 ## Build and flash

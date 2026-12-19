@@ -5,6 +5,29 @@
  */
 
 / {
+	/*
+	 * The two rows of 8 LEDs, in the order main.c lights them. All are
+	 * active high, as the original code assumed: pin high is LED on.
+	 */
+	zephyr,user {
+		red-gpios = <&gpioc 11 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 10 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 6 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 5 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 4 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 3 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 0 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 7 GPIO_ACTIVE_HIGH>;
+		green-gpios = <&gpioc 9 GPIO_ACTIVE_HIGH>,
+			      <&gpioc 8 GPIO_ACTIVE_HIGH>,
+			      <&gpioa 5 GPIO_ACTIVE_HIGH>,
+			      <&gpioa 4 GPIO_ACTIVE_HIGH>,
+			      <&gpioa 12 GPIO_ACTIVE_HIGH>,
+			      <&gpiod 4 GPIO_ACTIVE_HIGH>,
+			      <&gpioa 2 GPIO_ACTIVE_HIGH>,
+			      <&gpioa 1 GPIO_ACTIVE_HIGH>;
+	};
+
 	chosen {
 		/* UART0 is off (see below), so there is no console or shell UART. */
 		/delete-property/ zephyr,console;
