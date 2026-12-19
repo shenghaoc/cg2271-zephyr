@@ -70,7 +70,8 @@ typedef struct {
     uint8_t y;
 } myDataPkt;
 
-osMessageQueueId_t coordMsg;
+// One packet deep. The UART1 interrupt puts, app_main gets.
+K_MSGQ_DEFINE(coordMsg, sizeof(myDataPkt), MSG_COUNT, 1);
 
 
 // can avoid two different functions for red LED since only delay changes
@@ -146,7 +147,7 @@ void uart1_isr(const struct device *dev, void *user_data) {
             myData.x = prev_num;
             myData.y = rx_data;
 
-            osMessageQueuePut(coordMsg, &myData, 0, 0);
+            k_msgq_put(&coordMsg, &myData, K_NO_WAIT);
             osThreadFlagsSet(main_flag, 0x0001);
 
         } else {
@@ -458,7 +459,7 @@ void app_main(void *argument) {
     uint8_t y;
     for (;;) {
         osThreadFlagsWait(0x0001, osFlagsWaitAny, osWaitForever);
-        osMessageQueueGet(coordMsg, &myRXData, NULL, osWaitForever);
+        k_msgq_get(&coordMsg, &myRXData, K_FOREVER);
 				x = myRXData.x;
 				y = myRXData.y;
         if (x == 0x00) {
@@ -528,9 +529,6 @@ int main(void) {
 
     moving_flag = osEventFlagsNew(NULL);
 
-    // message
-    coordMsg = osMessageQueueNew(MSG_COUNT, sizeof(myDataPkt), NULL);
-
     // initial buzzer thread
     connecting_tone_flag = osThreadNew(connecting_tone_thread, NULL, NULL);
 
@@ -542,7 +540,7 @@ int main(void) {
 
     main_flag = osThreadNew(app_main, NULL, &main_attr);    // Create application main thread
 
-    // Last: the UART1 ISR uses coordMsg and main_flag, so both must exist before RX interrupts are on
+    // Last: the UART1 ISR uses main_flag, so app_main must exist before RX interrupts are on
     initUART1();
 
     return 0;
