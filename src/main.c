@@ -618,7 +618,6 @@ int main(void) {
 
     // System Initialization (Zephyr has already set the clocks: 48 MHz core, 24 MHz bus)
     initGPIO();
-    initUART1(BAUD_RATE);
     initPWM();
 
     // No osKernelInitialize()/osKernelStart(): the Zephyr kernel is already running here.
@@ -645,5 +644,9 @@ int main(void) {
     wheel_control_flag = osThreadNew(wheel_control_thread, NULL, &wheels_attr);
 
     main_flag = osThreadNew(app_main, NULL, &main_attr);    // Create application main thread
+
+    // Last: the UART1 ISR uses coordMsg and main_flag, so both must exist before RX interrupts are on
+    initUART1(BAUD_RATE);
+
     return 0;
 }
