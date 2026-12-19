@@ -2,8 +2,8 @@
  * CG2271 mini project, ported from Keil RTX5 to Zephyr.
  *
  * The RTOS calls go through Zephyr's CMSIS-RTOS v2 API layer. UART1, the
- * LEDs and the wheels are handled by Zephyr's UART, GPIO and PWM drivers.
- * The buzzer (TPM1) is still driven through the MKL25Z4 registers directly.
+ * LEDs and the PWM outputs are handled by Zephyr's UART, GPIO and PWM
+ * drivers. The pins are described in boards/frdm_kl25z.overlay.
  */
 
 #include <zephyr/kernel.h>
@@ -12,7 +12,6 @@
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/portability/cmsis_os2.h>
-#include <fsl_device_registers.h>
 
 #define MSG_COUNT 1
 
@@ -23,9 +22,8 @@
 // green PTC9, PTC8, PTA5, PTA4, PTA12, PTD4, PTA2, PTA1
 #define USER_NODE DT_PATH(zephyr_user)
 
-#define BUZZER_PIN 0 // Port B Pin 0 -> TPM1_CH0
-
-// The wheel PWM pins are listed in boards/frdm_kl25z.overlay, named by timer channel:
+// The PWM pins are listed in boards/frdm_kl25z.overlay, named by timer channel:
+// buzzer            PTB0  -> TPM1_CH0
 // left front wheel  PTB2  -> TPM2_CH0, PTB3  -> TPM2_CH1
 // right front wheel PTE29 -> TPM0_CH2, PTE30 -> TPM0_CH3
 // left back wheel   PTE31 -> TPM0_CH4, PTC1  -> TPM0_CH0
@@ -104,6 +102,10 @@ static const struct pwm_dt_spec pwm2_ch[] = {
         PWM_DT_SPEC_GET_BY_NAME(USER_NODE, tpm2_ch0),
         PWM_DT_SPEC_GET_BY_NAME(USER_NODE, tpm2_ch1),
 };
+static const struct pwm_dt_spec buzzer_pwm = PWM_DT_SPEC_GET_BY_NAME(USER_NODE, buzzer);
+
+// Last period given to the buzzer, in timer counts. Silence keeps it and sets the pulse to 0.
+static uint32_t buzzer_period;
 
 // The GPIO driver sets the port clock, the pin mux and the direction. All LEDs start off.
 void initGPIO(void) {
@@ -182,15 +184,21 @@ void led_control(enum color_t color, enum state_t state) {
     }
 }
 
-//modValue(freq) calculates the required MOD value for a given frequency, freq.
-int modValue(int freq) {
-    //375000 is the new clock frequency after prescaling by 128
-    return (375000 / freq) - 1;
+//modValue(pwm, freq) calculates the required MOD value for a given frequency, freq.
+int modValue(const struct pwm_dt_spec *pwm, int freq) {
+    uint64_t counts_per_sec;
+
+    // The timer clock after prescaling by 128. The driver reports it from the
+    // devicetree: 48 MHz / 128 = 375000, the constant the register code used.
+    if (pwm_get_cycles_per_sec(pwm->dev, pwm->channel, &counts_per_sec) != 0) {
+        return 0;
+    }
+    return ((uint32_t) counts_per_sec / freq) - 1;
 }
 
 // The driver writes these two counts to MOD and CnV, as the register code did
 void movePWM(const struct pwm_dt_spec *pwm, int duty_cycle) {
-    int mod = modValue(motor_frequency);
+    int mod = modValue(pwm, motor_frequency);
 
     pwm_set_cycles(pwm->dev, pwm->channel, mod, mod * duty_cycle / 100, pwm->flags);
 }
@@ -220,14 +228,14 @@ void movePWM0_CH5(int duty_cycle) {
 }
 
 void generateSound(int freq) {
-    // 0 means silence. The Keil build got there through a divide by zero that
-    // returned 0; GCC turns that division into a trap instead.
+    // 0 means silence: keep the period and set the pulse to 0. A period of 0 is
+    // not valid, and dividing by a frequency of 0 traps.
     if (freq == 0) {
-        TPM1->CONTROLS[0].CnV = 0;
+        pwm_set_cycles(buzzer_pwm.dev, buzzer_pwm.channel, buzzer_period, 0, buzzer_pwm.flags);
         return;
     }
-    TPM1->MOD = modValue(freq);
-    TPM1->CONTROLS[0].CnV = modValue(freq) / 2;
+    buzzer_period = modValue(&buzzer_pwm, freq);
+    pwm_set_cycles(buzzer_pwm.dev, buzzer_pwm.channel, buzzer_period, buzzer_period / 2, buzzer_pwm.flags);
 }
 
 
@@ -239,33 +247,10 @@ void movePWM2_CH1(int duty_cycle) {
     movePWM(&pwm2_ch[1], duty_cycle);
 }
 
-// The driver sets up TPM0 and TPM2 from the devicetree: clock gates, pin mux and
-// prescaler. The buzzer on TPM1 is still set up here through the registers.
+// The driver sets the clock gates, the pin mux and the prescaler from the devicetree.
+// Start every output at 0% duty, so the motor and buzzer pins are driven low from
+// the start, as they were when the register code set every CnV to 0.
 void initPWM(void) {
-    //Enable clock for Port B
-    SIM->SCGC5 |= SIM_SCGC5_PORTB_MASK;
-
-    //Clear PTB0_Pin settings and configure as PWM
-    PORTB->PCR[BUZZER_PIN] &= ~PORT_PCR_MUX_MASK;
-    PORTB->PCR[BUZZER_PIN] |= PORT_PCR_MUX(3);
-
-    //Enable clock for TPM1. Its clock source (TPMSRC) is already set by Zephyr's SoC code.
-    SIM->SCGC6 |= SIM_SCGC6_TPM1_MASK;
-
-    TPM1->MOD = 0;
-    TPM1->CONTROLS[0].CnV = 0;
-
-    //Increment on every LPTPM counter clock, set pre-scaling to 128 and operate in count up
-    TPM1->SC &= ~((TPM_SC_CMOD_MASK) | (TPM_SC_PS_MASK));
-    TPM1->SC |= (TPM_SC_CMOD(1)) | (TPM_SC_PS(7));
-    TPM1->SC &= ~(TPM_SC_CPWMS_MASK);
-
-    //Set as edge-aligned PWM with high true pulses
-    TPM1->CONTROLS[0].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM1->CONTROLS[0].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
-
-    // Start every wheel output at 0% duty, so the motor pins are driven low from
-    // the start, as they were when the register code set every CnV to 0.
     for (int i = 0; i < ARRAY_SIZE(pwm0_ch); i++) {
         if (!pwm_is_ready_dt(&pwm0_ch[i])) {
             return;
@@ -279,6 +264,12 @@ void initPWM(void) {
         }
         movePWM(&pwm2_ch[i], 0);
     }
+
+    if (!pwm_is_ready_dt(&buzzer_pwm)) {
+        return;
+    }
+    buzzer_period = modValue(&buzzer_pwm, a);
+    generateSound(0);
 }
 
 // Need to be higher priority than normal tone
