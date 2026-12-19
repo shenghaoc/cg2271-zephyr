@@ -5,9 +5,9 @@
 `src/main.c` is the original `main.c` with the smallest set of changes that makes it run on Zephyr:
 
 - RTOS calls still use the CMSIS-RTOS v2 API, now provided by Zephyr's portability layer (`CONFIG_CMSIS_RTOS_V2`).
-- GPIO, TPM (PWM) and UART1 are still driven through the MKL25Z4 registers directly. No devicetree overlay yet.
-- The UART1 interrupt is connected with `IRQ_CONNECT`.
-- The UART0 console is off, because PTA1/PTA2 drive two of the green LEDs.
+- UART1 (the command input) is described in `boards/frdm_kl25z.overlay` and received through Zephyr's UART driver.
+- GPIO and TPM (PWM) are still driven through the MKL25Z4 registers directly.
+- The overlay turns off the board peripherals that share the car's pins, including the UART0 console: PTA1/PTA2 drive two of the green LEDs.
 
 ## Build and flash
 

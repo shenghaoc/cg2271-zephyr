@@ -1,15 +1,16 @@
 /*
  * CG2271 mini project, ported from Keil RTX5 to Zephyr.
  *
- * The RTOS calls go through Zephyr's CMSIS-RTOS v2 API layer and the
- * peripherals are still driven through the MKL25Z4 registers directly.
+ * The RTOS calls go through Zephyr's CMSIS-RTOS v2 API layer. UART1 is
+ * handled by Zephyr's UART driver; GPIO and TPM are still driven through
+ * the MKL25Z4 registers directly.
  */
 
 #include <zephyr/kernel.h>
-#include <zephyr/irq.h>
+#include <zephyr/device.h>
+#include <zephyr/drivers/uart.h>
 #include <zephyr/portability/cmsis_os2.h>
 #include <fsl_device_registers.h>
-#include <fsl_clock.h>
 
 #define MSG_COUNT 1
 
@@ -44,10 +45,8 @@
 #define RIGHT_BACK_WHEEL_PIN1 2 // Port C Pin 2 -> TPM0_CH1
 #define RIGHT_BACK_WHEEL_PIN2 5 // Port D Pin 5 -> TPM0_CH5
 
-#define BAUD_RATE 9600
-#define UART_TX_PORTE0 0
-#define UART_RX_PORTE1 1
-#define UART1_INT_PRIO 2 // Cortex-M0+ has 4 levels; was 128 (= 128 >> 6) on the NVIC
+// UART1: RX on Port E Pin 1 at 9600 baud, set in boards/frdm_kl25z.overlay
+static const struct device *const uart1_dev = DEVICE_DT_GET(DT_NODELABEL(uart1));
 
 #define c 261
 #define d 294
@@ -238,43 +237,17 @@ void initPWM(void) {
     TPM2->CONTROLS[1].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
 }
 
-void uart1_isr(const void *arg);
+// Called by Zephyr's UART driver from the UART1 interrupt
+void uart1_isr(const struct device *dev, void *user_data) {
+    uint8_t byte;
 
-void initUART1(uint32_t baud_rate) {
-    uint32_t divisor, bus_clock;
+    uart_irq_update(dev);
 
-    // enable clock to UART1 and Port E
-    SIM->SCGC4 |= SIM_SCGC4_UART1_MASK;
-    SIM->SCGC5 |= SIM_SCGC5_PORTE_MASK;
-
-    // connect UART1 to pins for PTE0, PTE1
-    PORTE->PCR[UART_RX_PORTE1] &= ~PORT_PCR_MUX_MASK;
-    PORTE->PCR[UART_RX_PORTE1] |= PORT_PCR_MUX(3);
-
-    // ensure rx and rx interrupt are disabled before configuration
-    UART1->C2 &= ~((UART_C2_RE_MASK) | (UART_C2_RIE_MASK));
-
-    // Set baud rate to 4800 baud
-    bus_clock = CLOCK_GetFreq(kCLOCK_BusClk);
-    divisor = bus_clock / (baud_rate * 16);
-    UART1->BDH = UART_BDH_SBR(divisor >> 8);
-    UART1->BDL = UART_BDL_SBR(divisor);
-
-    // No parity, 8 bits, two stop bits, other settings;
-    UART1->C1 = UART1->S2 = UART1->C3 = 0;
-
-    // Enable transmitter and transmitter interrupt
-    UART1->C2 |= ((UART_C2_RE_MASK) | (UART_C2_RIE_MASK));
-
-    /* Enable Interrupts */
-    IRQ_CONNECT(UART1_IRQn, UART1_INT_PRIO, uart1_isr, NULL, 0);
-    irq_enable(UART1_IRQn);
-
-}
-
-void uart1_isr(const void *arg) {
-    if ((UART1->S1 & UART_S1_RDRF_MASK)) {
-        rx_data = UART1->D;
+    while (uart_irq_rx_ready(dev)) {
+        if (uart_fifo_read(dev, &byte, 1) != 1) {
+            break;
+        }
+        rx_data = byte;
 
         if (has_prev == 1) {
             has_prev = 0;
@@ -290,6 +263,27 @@ void uart1_isr(const void *arg) {
             has_prev = 1;
         }
     }
+}
+
+// The driver has already set the clock gate, pin, baud rate and frame format
+// from the devicetree. Only reception by interrupt is left to turn on.
+void initUART1(void) {
+    unsigned char stale;
+
+    if (!device_is_ready(uart1_dev)) {
+        return;
+    }
+
+    if (uart_irq_callback_user_data_set(uart1_dev, uart1_isr, NULL) != 0) {
+        return;
+    }
+
+    // The driver turns the receiver on at boot, where the old code turned it on here.
+    // Drop anything received before now, so a stale byte cannot be taken as half a packet.
+    while (uart_poll_in(uart1_dev, &stale) == 0) {
+    }
+
+    uart_irq_rx_enable(uart1_dev);
 }
 
 // flash entire rows
@@ -652,7 +646,7 @@ int main(void) {
     main_flag = osThreadNew(app_main, NULL, &main_attr);    // Create application main thread
 
     // Last: the UART1 ISR uses coordMsg and main_flag, so both must exist before RX interrupts are on
-    initUART1(BAUD_RATE);
+    initUART1();
 
     return 0;
 }
