@@ -356,6 +356,12 @@ void movePWM0_CH5(int duty_cycle) {
 }
 
 void generateSound(int freq) {
+    // 0 means silence. The Keil build got there through a divide by zero that
+    // returned 0; GCC turns that division into a trap instead.
+    if (freq == 0) {
+        TPM1->CONTROLS[0].CnV = 0;
+        return;
+    }
     TPM1->MOD = modValue(freq);
     TPM1->CONTROLS[0].CnV = modValue(freq) / 2;
 }
