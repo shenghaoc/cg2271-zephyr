@@ -1,0 +1,13 @@
+/*
+ * native_sim stand-in for boards/frdm_kl25z.overlay, so that src/main.c
+ * builds and runs on the host unchanged: emulated GPIO ports, fake PWM
+ * timers (CONFIG_PWM_FAKE) and an emulated UART1, described in car_emul.dtsi.
+ */
+
+/*
+ * native_sim has its own (disabled) pty UART labelled uart1. Drop it, so
+ * that car_emul.dtsi can give the label to the emulated UART.
+ */
+/delete-node/ &uart1;
+
+#include "car_emul.dtsi"
