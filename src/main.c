@@ -45,7 +45,13 @@ static const struct device *const uart1_dev = DEVICE_DT_GET(DT_NODELABEL(uart1))
 // Bit 0 is set while the car is moving. The LED threads read it.
 K_EVENT_DEFINE(moving_flag);
 
-osThreadId_t finish_tone_flag, connecting_tone_flag, connecting_flash_flag, main_flag, wheel_control_flag;
+// One event object per thread that is sent flags. Other threads and the UART1
+// interrupt post bits to it; only the owning thread waits on it or clears it.
+K_EVENT_DEFINE(finish_tone_flag);
+K_EVENT_DEFINE(connecting_tone_flag);
+K_EVENT_DEFINE(connecting_flash_flag);
+K_EVENT_DEFINE(main_flag);
+K_EVENT_DEFINE(wheel_control_flag);
 
 // Only one thread at a time may use the buzzer
 K_MUTEX_DEFINE(buzzerMutex);
@@ -149,7 +155,7 @@ void uart1_isr(const struct device *dev, void *user_data) {
             myData.y = rx_data;
 
             k_msgq_put(&coordMsg, &myData, K_NO_WAIT);
-            osThreadFlagsSet(main_flag, 0x0001);
+            k_event_post(&main_flag, 0x0001);
 
         } else {
             prev_num = rx_data;
@@ -276,23 +282,49 @@ void initPWM(void) {
     generateSound(0);
 }
 
-// Need to be higher priority than normal tone
-osThreadAttr_t finish_attr = {
-        .priority = osPriorityNormal1
-};
+// Every thread has its own 512-byte stack
+#define THREAD_STACK_SIZE 512
 
+// Thread priorities. In Zephyr a lower number is a higher priority.
 // Everything else is secondary to car movement
-osThreadAttr_t wheels_attr = {
-        .priority = osPriorityHigh
-};
-
+#define WHEELS_PRIORITY 1
 // Need to preempt LED threads
-osThreadAttr_t main_attr = {
-        .priority = osPriorityNormal2
-};
+#define MAIN_PRIORITY 2
+// Need to be higher priority than normal tone
+#define FINISH_PRIORITY 3
+// The other five threads share one priority and take turns (time slicing)
+#define NORMAL_PRIORITY 4
+
+void connected_tone_thread(void *argument, void *unused2, void *unused3);
+void finish_tone_thread(void *argument, void *unused2, void *unused3);
+void green_thread(void *argument, void *unused2, void *unused3);
+void red_thread(void *argument, void *unused2, void *unused3);
+void connecting_tone_thread(void *argument, void *unused2, void *unused3);
+void connecting_flash_thread(void *argument, void *unused2, void *unused3);
+void wheel_control_thread(void *argument, void *unused2, void *unused3);
+void app_main(void *argument, void *unused2, void *unused3);
+
+// No thread starts by itself (SYS_FOREVER_MS). main() starts the first four with
+// k_thread_start(); the two connecting threads start the other four when they finish.
+K_THREAD_DEFINE(connecting_tone_tid, THREAD_STACK_SIZE, connecting_tone_thread, NULL, NULL, NULL,
+                NORMAL_PRIORITY, 0, SYS_FOREVER_MS);
+K_THREAD_DEFINE(connecting_flash_tid, THREAD_STACK_SIZE, connecting_flash_thread, NULL, NULL, NULL,
+                NORMAL_PRIORITY, 0, SYS_FOREVER_MS);
+K_THREAD_DEFINE(wheel_control_tid, THREAD_STACK_SIZE, wheel_control_thread, NULL, NULL, NULL,
+                WHEELS_PRIORITY, 0, SYS_FOREVER_MS);
+K_THREAD_DEFINE(app_main_tid, THREAD_STACK_SIZE, app_main, NULL, NULL, NULL,
+                MAIN_PRIORITY, 0, SYS_FOREVER_MS);
+K_THREAD_DEFINE(connected_tone_tid, THREAD_STACK_SIZE, connected_tone_thread, NULL, NULL, NULL,
+                NORMAL_PRIORITY, 0, SYS_FOREVER_MS);
+K_THREAD_DEFINE(finish_tone_tid, THREAD_STACK_SIZE, finish_tone_thread, NULL, NULL, NULL,
+                FINISH_PRIORITY, 0, SYS_FOREVER_MS);
+K_THREAD_DEFINE(red_tid, THREAD_STACK_SIZE, red_thread, NULL, NULL, NULL,
+                NORMAL_PRIORITY, 0, SYS_FOREVER_MS);
+K_THREAD_DEFINE(green_tid, THREAD_STACK_SIZE, green_thread, NULL, NULL, NULL,
+                NORMAL_PRIORITY, 0, SYS_FOREVER_MS);
 
 
-void connected_tone_thread(void *argument) {
+void connected_tone_thread(void *argument, void *unused2, void *unused3) {
     //...
     int i = 0;
     for (;;) {
@@ -307,10 +339,10 @@ void connected_tone_thread(void *argument) {
     }
 }
 
-void finish_tone_thread(void *argument) {
+void finish_tone_thread(void *argument, void *unused2, void *unused3) {
     //...
     for (;;) {
-        osThreadFlagsWait(0x0001, osFlagsWaitAny, osWaitForever);
+        k_event_wait_safe(&finish_tone_flag, 0x0001, false, K_FOREVER);
         k_mutex_lock(&buzzerMutex, K_FOREVER);
 
         generateSound(0);
@@ -326,7 +358,7 @@ void finish_tone_thread(void *argument) {
     }
 }
 
-void green_thread(void *argument) {
+void green_thread(void *argument, void *unused2, void *unused3) {
     //...
     int i = 0;
     for (;;) {
@@ -343,7 +375,7 @@ void green_thread(void *argument) {
     }
 }
 
-void red_thread(void *argument) {
+void red_thread(void *argument, void *unused2, void *unused3) {
     // ...
     uint32_t delay;
     for (;;) {
@@ -359,10 +391,10 @@ void red_thread(void *argument) {
     }
 }
 
-void connecting_tone_thread(void *argument) {
+void connecting_tone_thread(void *argument, void *unused2, void *unused3) {
     //...
     for (;;) {
-        osThreadFlagsWait(0x0001, osFlagsWaitAny, osWaitForever);
+        k_event_wait_safe(&connecting_tone_flag, 0x0001, false, K_FOREVER);
 
         k_mutex_lock(&buzzerMutex, K_FOREVER);
 
@@ -377,17 +409,20 @@ void connecting_tone_thread(void *argument) {
         k_mutex_unlock(&buzzerMutex);
 
         // Set up the threads in connected state and terminate itself
-        osThreadNew(connected_tone_thread, NULL, NULL);
-        finish_tone_flag = osThreadNew(finish_tone_thread, NULL, &finish_attr);
-        osThreadTerminate(osThreadGetId());
+        k_thread_start(connected_tone_tid);
+        // A finish-tone request sent before this point is dropped, as it was
+        // when the finish tone thread did not exist yet.
+        k_event_clear(&finish_tone_flag, 0x0001);
+        k_thread_start(finish_tone_tid);
+        return;
     }
 }
 
 
-void connecting_flash_thread(void *argument) {
+void connecting_flash_thread(void *argument, void *unused2, void *unused3) {
     //...
     for (;;) {
-        osThreadFlagsWait(0x0001, osFlagsWaitAny, osWaitForever);
+        k_event_wait_safe(&connecting_flash_flag, 0x0001, false, K_FOREVER);
 
         // flash twice, total 2 * 2 * 1000 = 4000 ticks
         for (int i = 0; i < 2; i++) {
@@ -398,19 +433,19 @@ void connecting_flash_thread(void *argument) {
         }
 
         // Set up the threads in connected state and terminate itself
-        osThreadNew(red_thread, NULL, NULL);
-        osThreadNew(green_thread, NULL, NULL);
-        osThreadTerminate(osThreadGetId());
+        k_thread_start(red_tid);
+        k_thread_start(green_tid);
+        return;
     }
 }
 
-void wheel_control_thread(void *argument) {
+void wheel_control_thread(void *argument, void *unused2, void *unused3) {
     //...
 
     for (;;) {
         k_sem_take(&mySem_Wheels, K_FOREVER);
-        if (osThreadFlagsGet() & 0x0001) {
-            osThreadFlagsClear(0x0001);
+        if (k_event_test(&wheel_control_flag, 0x0001)) {
+            k_event_clear(&wheel_control_flag, 0x0001);
 
             //Right drive (Back)
             movePWM0_CH2(0);
@@ -418,8 +453,8 @@ void wheel_control_thread(void *argument) {
             //Right Drive(Front)
             movePWM0_CH3(r);
             movePWM0_CH1(r);
-        } else if (osThreadFlagsGet() & 0x0002) {
-            osThreadFlagsClear(0x0002);
+        } else if (k_event_test(&wheel_control_flag, 0x0002)) {
+            k_event_clear(&wheel_control_flag, 0x0002);
 
             //Right drive (Back)
             movePWM0_CH2(r);
@@ -429,8 +464,8 @@ void wheel_control_thread(void *argument) {
             movePWM0_CH1(0);
         }
 
-        if (osThreadFlagsGet() & 0x0004) {
-            osThreadFlagsClear(0x0004);
+        if (k_event_test(&wheel_control_flag, 0x0004)) {
+            k_event_clear(&wheel_control_flag, 0x0004);
 
             // move
             //Left Drive
@@ -439,8 +474,8 @@ void wheel_control_thread(void *argument) {
             // left drive
             movePWM2_CH0(0);
             movePWM0_CH4(0);
-        } else if (osThreadFlagsGet() & 0x0008) {
-            osThreadFlagsClear(0x0008);
+        } else if (k_event_test(&wheel_control_flag, 0x0008)) {
+            k_event_clear(&wheel_control_flag, 0x0008);
 
             //Left Drive
             movePWM2_CH1(0);
@@ -452,23 +487,23 @@ void wheel_control_thread(void *argument) {
     }
 }
 
-void app_main(void *argument) {
+void app_main(void *argument, void *unused2, void *unused3) {
 
     // ...
     myDataPkt myRXData;
     uint8_t x;
     uint8_t y;
     for (;;) {
-        osThreadFlagsWait(0x0001, osFlagsWaitAny, osWaitForever);
+        k_event_wait_safe(&main_flag, 0x0001, false, K_FOREVER);
         k_msgq_get(&coordMsg, &myRXData, K_FOREVER);
 				x = myRXData.x;
 				y = myRXData.y;
         if (x == 0x00) {
-            osThreadFlagsSet(connecting_tone_flag, 0x0001);
-            osThreadFlagsSet(connecting_flash_flag, 0x0001);
+            k_event_post(&connecting_tone_flag, 0x0001);
+            k_event_post(&connecting_flash_flag, 0x0001);
         } else if (x == 0x01) {
             // press music icon to play finish tone
-            osThreadFlagsSet(finish_tone_flag, 0x0001);
+            k_event_post(&finish_tone_flag, 0x0001);
         } else {
 
             l = 1;
@@ -483,7 +518,7 @@ void app_main(void *argument) {
 
             if (l == 0 && r == 0) {
                 k_event_clear(&moving_flag, 0x0000001);
-                osThreadFlagsSet(wheel_control_flag, 0x0001 | 0x0004);
+                k_event_post(&wheel_control_flag, 0x0001 | 0x0004);
             } else {
                 k_event_post(&moving_flag, 0x0000001);
                 if (r == 1) {
@@ -491,11 +526,11 @@ void app_main(void *argument) {
                     if (y > 128) {
                         r = y - 128;
                         r = r / 2;
-                        osThreadFlagsSet(wheel_control_flag, 0x0001);
+                        k_event_post(&wheel_control_flag, 0x0001);
                     } else {
                         r = 128 - y;
                         r = r / 2;
-                        osThreadFlagsSet(wheel_control_flag, 0x0002);
+                        k_event_post(&wheel_control_flag, 0x0002);
                     }
                 }
 
@@ -504,11 +539,11 @@ void app_main(void *argument) {
                     if (x > 128) {
                         l = x - 128;
                         l = l / 2;
-                        osThreadFlagsSet(wheel_control_flag, 0x0004);
+                        k_event_post(&wheel_control_flag, 0x0004);
                     } else {
                         l = 128 - x;
                         l = l / 2;
-                        osThreadFlagsSet(wheel_control_flag, 0x0008);
+                        k_event_post(&wheel_control_flag, 0x0008);
                     }
                 }
             }
@@ -526,20 +561,20 @@ int main(void) {
     initPWM();
 
     // No osKernelInitialize()/osKernelStart(): the Zephyr kernel is already running here.
-    // main() has a higher priority than every thread below, so none of them runs before it returns.
+    // main() has priority 0, higher than every thread below, so none of them runs before it returns.
 
     // initial buzzer thread
-    connecting_tone_flag = osThreadNew(connecting_tone_thread, NULL, NULL);
+    k_thread_start(connecting_tone_tid);
 
     // initial LED thread
-    connecting_flash_flag = osThreadNew(connecting_flash_thread, NULL, NULL);
+    k_thread_start(connecting_flash_tid);
 
     // wheels thread
-    wheel_control_flag = osThreadNew(wheel_control_thread, NULL, &wheels_attr);
+    k_thread_start(wheel_control_tid);
 
-    main_flag = osThreadNew(app_main, NULL, &main_attr);    // Create application main thread
+    k_thread_start(app_main_tid);    // Start application main thread
 
-    // Last: the UART1 ISR uses main_flag, so app_main must exist before RX interrupts are on
+    // Last: turn on RX interrupts only after the threads are started
     initUART1();
 
     return 0;
