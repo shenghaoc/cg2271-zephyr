@@ -31,3 +31,37 @@
 &adc0 {
 	status = "disabled";
 };
+
+/*
+ * UART1 receives the car's commands on PTE1. The SoC file does not
+ * describe UART1, so add it here: same register block, interrupt and
+ * clock gate (SIM_SCGC4 bit 11) that main.c uses.
+ */
+&{/soc} {
+	uart1: uart@4006b000 {
+		compatible = "nxp,kinetis-uart";
+		reg = <0x4006b000 0x1000>;
+		interrupts = <13 0>;
+		interrupt-names = "status";
+		clocks = <&sim KINETIS_SIM_CLOCK(KINETIS_SIM_BUS_CLK, 0x1034, 11)>;
+		status = "disabled";
+	};
+};
+
+&pinctrl {
+	/* RX only: main.c never muxed or used UART1 TX (PTE0). */
+	uart1_default: uart1_default {
+		group0 {
+			pinmux = <UART1_RX_PTE1>;
+			drive-strength = "low";
+			slew-rate = "slow";
+		};
+	};
+};
+
+&uart1 {
+	current-speed = <9600>;
+	pinctrl-0 = <&uart1_default>;
+	pinctrl-names = "default";
+	status = "okay";
+};
