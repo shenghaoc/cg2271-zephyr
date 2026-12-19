@@ -1,9 +1,10 @@
 /*
  * CG2271 mini project, ported from Keil RTX5 to Zephyr.
  *
- * The RTOS calls go through Zephyr's CMSIS-RTOS v2 API layer. UART1, the
- * LEDs and the PWM outputs are handled by Zephyr's UART, GPIO and PWM
- * drivers. The pins are described in boards/frdm_kl25z.overlay.
+ * The threads, delays, mutex, semaphore, message queue and events use the
+ * Zephyr kernel API. UART1, the LEDs and the PWM outputs are handled by
+ * Zephyr's UART, GPIO and PWM drivers. The pins are described in
+ * boards/frdm_kl25z.overlay.
  */
 
 #include <zephyr/kernel.h>
@@ -11,7 +12,6 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/drivers/uart.h>
-#include <zephyr/portability/cmsis_os2.h>
 
 #define MSG_COUNT 1
 
@@ -560,7 +560,7 @@ int main(void) {
     initGPIO();
     initPWM();
 
-    // No osKernelInitialize()/osKernelStart(): the Zephyr kernel is already running here.
+    // The Zephyr kernel is already running here.
     // main() has priority 0, higher than every thread below, so none of them runs before it returns.
 
     // initial buzzer thread
