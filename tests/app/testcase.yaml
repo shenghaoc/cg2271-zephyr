@@ -9,3 +9,10 @@ tests:
       - native_sim
     integration_platforms:
       - native_sim
+  # The same suite on an ARMv6-M core, with the thread analyzer, for stack use
+  # per thread (test_99_stack_use). Not available on native_sim.
+  cg2271.stack:
+    platform_allow:
+      - qemu_cortex_m0
+    integration_platforms:
+      - qemu_cortex_m0

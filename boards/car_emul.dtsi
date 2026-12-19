@@ -1,6 +1,7 @@
 /*
  * Emulated stand-ins for the KL25Z peripherals that src/main.c uses, for
- * hosts without them. Included by boards/native_sim.overlay.
+ * hosts without them (native_sim, and qemu_cortex_m0 for the stack report in
+ * tests/app). Included by boards/native_sim.overlay.
  *
  * The emulated controllers carry the KL25Z labels (gpioa, gpioc, gpiod,
  * tpm0..tpm2, uart1) and the same pin and channel numbers, so the

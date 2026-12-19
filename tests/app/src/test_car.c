@@ -17,13 +17,15 @@
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/drivers/pwm/pwm_fake.h>
 #include <zephyr/drivers/serial/uart_emul.h>
+#include <zephyr/debug/thread_analyzer.h>
 #include <zephyr/fff.h>
 
 DEFINE_FFF_GLOBALS;
 
 /* main.c, built with its main() renamed (see CMakeLists.txt) */
 int car_main(void);
-extern const k_tid_t green_tid;
+extern const k_tid_t connecting_tone_tid, connecting_flash_tid, wheel_control_tid, app_main_tid,
+	connected_tone_tid, finish_tone_tid, red_tid, green_tid;
 extern struct k_event moving_flag;
 
 /* The same devicetree lists that main.c reads (boards/native_sim.overlay) */
@@ -59,8 +61,8 @@ static const struct device *const tpm2 = DEVICE_DT_GET(DT_NODELABEL(tpm2));
 /* ---- PWM write log ---------------------------------------------------- */
 
 /*
- * Kept small, to fit a 16 KB part too (the whole suite makes about 70
- * writes): the timer is stored as 0, 1, 2 for tpm0..tpm2.
+ * Small enough for a 16 KB part (the whole suite makes about 70 writes):
+ * the timer is stored as 0, 1, 2 for tpm0..tpm2.
  */
 struct pwm_call {
 	uint8_t tpm;
@@ -210,6 +212,12 @@ static void at(int64_t ms)
 {
 	k_sleep(K_TIMEOUT_ABS_MS(t0 + ms));
 }
+
+/*
+ * Allowed lateness of a timed event. native_sim time is exact; QEMU runs
+ * qemu_cortex_m0 on the host clock (no icount), so allow for host jitter.
+ */
+#define SLACK_MS (IS_ENABLED(CONFIG_QEMU_TARGET) ? 20 : 2)
 
 static bool moving(void)
 {
@@ -407,7 +415,7 @@ ZTEST(car, test_04_finish_tone)
 	}
 	zassert_equal(n, 4, "finish tone has %zu buzzer writes, expected 4", n);
 
-	zassert_true(seq[0]->ms - sent <= 1000 + 2,
+	zassert_true(seq[0]->ms - sent <= 1000 + SLACK_MS,
 		     "finish tone waited %d ms for the buzzer, more than one note",
 		     (int)(seq[0]->ms - sent));
 	zassert_equal(seq[1]->period, TONE_MOD(NOTE_G));
@@ -419,7 +427,7 @@ ZTEST(car, test_04_finish_tone)
 	for (int k = 1; k < 4; k++) {
 		int32_t gap = seq[k]->ms - seq[k - 1]->ms;
 
-		zassert_true(gap >= 500 && gap <= 502, "finish tone step %d took %d ms", k,
+		zassert_true(gap >= 500 && gap <= 500 + SLACK_MS, "finish tone step %d took %d ms", k,
 			     (int)gap);
 	}
 
@@ -485,3 +493,48 @@ ZTEST(car, test_05_stop)
 		     "moving: at most one green LED lit, got 0x%02x", row_bits(green_led));
 }
 
+/*
+ * Stack use of main.c's threads, measured by the stack fill pattern
+ * (CONFIG_INIT_STACKS) after the whole suite has exercised them. Runs only
+ * where CONFIG_THREAD_ANALYZER is available (qemu_cortex_m0): on native_sim
+ * the threads run on host stacks and the fill pattern is never touched.
+ *
+ * The emulated GPIO, PWM and UART drivers stand in for the MCUX ones, so the
+ * driver part of each call chain differs from the KL25Z's.
+ */
+ZTEST(car, test_99_stack_use)
+{
+	Z_TEST_SKIP_IFNDEF(CONFIG_THREAD_ANALYZER);
+
+	static const struct {
+		const char *name;
+		const k_tid_t *tid;
+	} threads[] = {
+		{"connecting_tone", &connecting_tone_tid},
+		{"connecting_flash", &connecting_flash_tid},
+		{"wheel_control", &wheel_control_tid},
+		{"app_main", &app_main_tid},
+		{"connected_tone", &connected_tone_tid},
+		{"finish_tone", &finish_tone_tid},
+		{"red", &red_tid},
+		{"green", &green_tid},
+	};
+	bool over = false;
+
+#ifdef CONFIG_THREAD_ANALYZER
+	thread_analyzer_print(0);
+#endif
+	printk("main.c threads (512-byte stacks):\n");
+	for (size_t i = 0; i < ARRAY_SIZE(threads); i++) {
+		struct k_thread *t = *threads[i].tid;
+		size_t size = t->stack_info.size;
+		size_t unused;
+
+		zassert_ok(k_thread_stack_space_get(t, &unused));
+		printk("  %-17s used %4zu of %4zu (%2zu %%)\n", threads[i].name, size - unused, size,
+		       (size - unused) * 100 / size);
+		/* Keep a quarter of every stack free */
+		over |= (size - unused) * 4 > size * 3;
+	}
+	zassert_false(over, "a main.c thread uses more than 75 %% of its stack");
+}
