@@ -1,10 +1,13 @@
-/*----------------------------------------------------------------------------
- * CMSIS-RTOS 'main' function template
- *---------------------------------------------------------------------------*/
+/*
+ * CG2271 mini project, ported from Keil RTX5 to Zephyr.
+ *
+ * The RTOS calls go through Zephyr's CMSIS-RTOS v2 API layer and the
+ * peripherals are still driven through the MKL25Z4 registers directly.
+ */
 
-#include "RTE_Components.h"
-#include  CMSIS_device_header
-#include "cmsis_os2.h"
+#include <zephyr/kernel.h>
+#include <zephyr/portability/cmsis_os2.h>
+#include <fsl_device_registers.h>
 
 #define MSG_COUNT 1
 
@@ -134,7 +137,7 @@ void initGPIO(void) {
 void initPWM(void) {
 
     //Enable clock for Ports A, B and E
-    SIM_SCGC5 |= ((SIM_SCGC5_PORTD_MASK) | (SIM_SCGC5_PORTB_MASK) | (SIM_SCGC5_PORTE_MASK) | (SIM_SCGC5_PORTC_MASK));
+    SIM->SCGC5 |= ((SIM_SCGC5_PORTD_MASK) | (SIM_SCGC5_PORTB_MASK) | (SIM_SCGC5_PORTE_MASK) | (SIM_SCGC5_PORTC_MASK));
 
     //Clear PTB0_Pin and PTB1_Pin settings and configure as PWM
     PORTB->PCR[BUZZER_PIN] &= ~PORT_PCR_MUX_MASK;
@@ -172,19 +175,19 @@ void initPWM(void) {
     SIM->SOPT2 |= SIM_SOPT2_TPMSRC(1);
 
     TPM0->MOD = 0;
-    TPM0_C0V = 0;
-    TPM0_C1V = 0;
-    TPM0_C2V = 0;
-    TPM0_C3V = 0;
-    TPM0_C4V = 0;
-    TPM0_C5V = 0;
+    TPM0->CONTROLS[0].CnV = 0;
+    TPM0->CONTROLS[1].CnV = 0;
+    TPM0->CONTROLS[2].CnV = 0;
+    TPM0->CONTROLS[3].CnV = 0;
+    TPM0->CONTROLS[4].CnV = 0;
+    TPM0->CONTROLS[5].CnV = 0;
 
     TPM1->MOD = 0;
-    TPM1_C0V = 0;
+    TPM1->CONTROLS[0].CnV = 0;
 
     TPM2->MOD = 0;
-    TPM2_C0V = 0;
-    TPM2_C1V = 0;
+    TPM2->CONTROLS[0].CnV = 0;
+    TPM2->CONTROLS[1].CnV = 0;
 
     //Increment on every LPTPM counter clock, set pre-scaling to 128 and operate in count up
     TPM0->SC &= ~((TPM_SC_CMOD_MASK) | (TPM_SC_PS_MASK));
@@ -202,35 +205,35 @@ void initPWM(void) {
     TPM2->SC &= ~(TPM_SC_CPWMS_MASK);
 
     //Set as edge-aligned PWM with high true pulses
-    TPM0_C0SC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM0_C0SC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
+    TPM0->CONTROLS[0].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
+    TPM0->CONTROLS[0].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
 
-    TPM0_C1SC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM0_C1SC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
+    TPM0->CONTROLS[1].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
+    TPM0->CONTROLS[1].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
 
-    TPM0_C2SC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM0_C2SC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
+    TPM0->CONTROLS[2].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
+    TPM0->CONTROLS[2].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
 
-    TPM0_C3SC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM0_C3SC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
+    TPM0->CONTROLS[3].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
+    TPM0->CONTROLS[3].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
 
-    TPM0_C4SC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM0_C4SC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
+    TPM0->CONTROLS[4].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
+    TPM0->CONTROLS[4].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
 
-    TPM0_C5SC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM0_C5SC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
+    TPM0->CONTROLS[5].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
+    TPM0->CONTROLS[5].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
 
-
-    //Set as edge-aligned PWM with high true pulses
-    TPM1_C0SC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM1_C0SC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
 
     //Set as edge-aligned PWM with high true pulses
-    TPM2_C0SC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM2_C0SC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
+    TPM1->CONTROLS[0].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
+    TPM1->CONTROLS[0].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
 
-    TPM2_C1SC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
-    TPM2_C1SC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
+    //Set as edge-aligned PWM with high true pulses
+    TPM2->CONTROLS[0].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
+    TPM2->CONTROLS[0].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
+
+    TPM2->CONTROLS[1].CnSC &= ~((TPM_CnSC_ELSB_MASK) | (TPM_CnSC_ELSA_MASK) | (TPM_CnSC_MSB_MASK) | (TPM_CnSC_MSA_MASK));
+    TPM2->CONTROLS[1].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
 }
 
 void initUART1(uint32_t baud_rate) {
@@ -276,7 +279,7 @@ void UART1_IRQHandler(void) {
             myData.x = prev_num;
             myData.y = rx_data;
 
-            osMessageQueuePut(coordMsg, &myData, NULL, 0);
+            osMessageQueuePut(coordMsg, &myData, 0, 0);
             osThreadFlagsSet(main_flag, 0x0001);
 
         } else {
@@ -321,48 +324,48 @@ int modValue(int freq) {
 
 void movePWM0_CH0(int duty_cycle) {
     TPM0->MOD = modValue(motor_frequency);
-    TPM0_C0V = modValue(motor_frequency) * duty_cycle / 100;
+    TPM0->CONTROLS[0].CnV = modValue(motor_frequency) * duty_cycle / 100;
 }
 
 void movePWM0_CH1(int duty_cycle) {
     TPM0->MOD = modValue(motor_frequency);
-    TPM0_C1V = modValue(motor_frequency) * duty_cycle / 100;
+    TPM0->CONTROLS[1].CnV = modValue(motor_frequency) * duty_cycle / 100;
 }
 
 void movePWM0_CH2(int duty_cycle) {
     TPM0->MOD = modValue(motor_frequency);
-    TPM0_C2V = modValue(motor_frequency) * duty_cycle / 100;
+    TPM0->CONTROLS[2].CnV = modValue(motor_frequency) * duty_cycle / 100;
 }
 
 void movePWM0_CH3(int duty_cycle) {
     TPM0->MOD = modValue(motor_frequency);
-    TPM0_C3V = modValue(motor_frequency) * duty_cycle / 100;
+    TPM0->CONTROLS[3].CnV = modValue(motor_frequency) * duty_cycle / 100;
 }
 
 void movePWM0_CH4(int duty_cycle) {
     TPM0->MOD = modValue(motor_frequency);
-    TPM0_C4V = modValue(motor_frequency) * duty_cycle / 100;
+    TPM0->CONTROLS[4].CnV = modValue(motor_frequency) * duty_cycle / 100;
 }
 
 void movePWM0_CH5(int duty_cycle) {
     TPM0->MOD = modValue(motor_frequency);
-    TPM0_C5V = modValue(motor_frequency) * duty_cycle / 100;
+    TPM0->CONTROLS[5].CnV = modValue(motor_frequency) * duty_cycle / 100;
 }
 
 void generateSound(int freq) {
     TPM1->MOD = modValue(freq);
-    TPM1_C0V = modValue(freq) / 2;
+    TPM1->CONTROLS[0].CnV = modValue(freq) / 2;
 }
 
 
 void movePWM2_CH0(int duty_cycle) {
     TPM2->MOD = modValue(motor_frequency);
-    TPM2_C0V = modValue(motor_frequency) * duty_cycle / 100;
+    TPM2->CONTROLS[0].CnV = modValue(motor_frequency) * duty_cycle / 100;
 }
 
 void movePWM2_CH1(int duty_cycle) {
     TPM2->MOD = modValue(motor_frequency);
-    TPM2_C1V = modValue(motor_frequency) * duty_cycle / 100;
+    TPM2->CONTROLS[1].CnV = modValue(motor_frequency) * duty_cycle / 100;
 }
 
 // Need to be higher priority than normal tone
@@ -610,13 +613,13 @@ void app_main(void *argument) {
 
 int main(void) {
 
-    // System Initialization
-    SystemCoreClockUpdate();
+    // System Initialization (Zephyr has already set the clocks: 48 MHz core, 24 MHz bus)
     initGPIO();
     initUART1(BAUD_RATE);
     initPWM();
 
-    osKernelInitialize();                 // Initialize CMSIS-RTOS
+    // No osKernelInitialize()/osKernelStart(): the Zephyr kernel is already running here.
+    // main() has a higher priority than every thread below, so none of them runs before it returns.
 
     moving_flag = osEventFlagsNew(NULL);
 
@@ -639,6 +642,5 @@ int main(void) {
     wheel_control_flag = osThreadNew(wheel_control_thread, NULL, &wheels_attr);
 
     main_flag = osThreadNew(app_main, NULL, &main_attr);    // Create application main thread
-    osKernelStart();                      // Start thread execution
-    for (;;) {}
+    return 0;
 }
