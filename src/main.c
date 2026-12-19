@@ -42,7 +42,8 @@ static const struct device *const uart1_dev = DEVICE_DT_GET(DT_NODELABEL(uart1))
 #define C 523
 
 
-osEventFlagsId_t moving_flag;
+// Bit 0 is set while the car is moving. The LED threads read it.
+K_EVENT_DEFINE(moving_flag);
 
 osThreadId_t finish_tone_flag, connecting_tone_flag, connecting_flash_flag, main_flag, wheel_control_flag;
 
@@ -329,7 +330,7 @@ void green_thread(void *argument) {
     //...
     int i = 0;
     for (;;) {
-        if (osEventFlagsGet(moving_flag) == 0x0000001) {
+        if (k_event_test(&moving_flag, 0x0000001) == 0x0000001) {
             led_control(Green, led_off);
             k_msleep(1000);
             i = (i + 1) % 8;
@@ -346,7 +347,7 @@ void red_thread(void *argument) {
     // ...
     uint32_t delay;
     for (;;) {
-        if (osEventFlagsGet(moving_flag) == 0x0000001) {
+        if (k_event_test(&moving_flag, 0x0000001) == 0x0000001) {
             delay = 500;
         } else {
             delay = 250;
@@ -481,10 +482,10 @@ void app_main(void *argument) {
             }
 
             if (l == 0 && r == 0) {
-                osEventFlagsClear(moving_flag, 0x0000001);
+                k_event_clear(&moving_flag, 0x0000001);
                 osThreadFlagsSet(wheel_control_flag, 0x0001 | 0x0004);
             } else {
-                osEventFlagsSet(moving_flag, 0x0000001);
+                k_event_post(&moving_flag, 0x0000001);
                 if (r == 1) {
                     //for Right
                     if (y > 128) {
@@ -526,8 +527,6 @@ int main(void) {
 
     // No osKernelInitialize()/osKernelStart(): the Zephyr kernel is already running here.
     // main() has a higher priority than every thread below, so none of them runs before it returns.
-
-    moving_flag = osEventFlagsNew(NULL);
 
     // initial buzzer thread
     connecting_tone_flag = osThreadNew(connecting_tone_thread, NULL, NULL);
