@@ -1,0 +1,11 @@
+common:
+  tags: cg2271
+  harness: ztest
+  timeout: 120
+tests:
+  # Behaviour of src/main.c against emulated UART1, GPIO and PWM
+  cg2271.app:
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
