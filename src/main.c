@@ -9,6 +9,7 @@
 #include <zephyr/irq.h>
 #include <zephyr/portability/cmsis_os2.h>
 #include <fsl_device_registers.h>
+#include <fsl_clock.h>
 
 #define MSG_COUNT 1
 
@@ -254,7 +255,7 @@ void initUART1(uint32_t baud_rate) {
     UART1->C2 &= ~((UART_C2_RE_MASK) | (UART_C2_RIE_MASK));
 
     // Set baud rate to 4800 baud
-    bus_clock = (DEFAULT_SYSTEM_CLOCK) / 2;
+    bus_clock = CLOCK_GetFreq(kCLOCK_BusClk);
     divisor = bus_clock / (baud_rate * 16);
     UART1->BDH = UART_BDH_SBR(divisor >> 8);
     UART1->BDL = UART_BDL_SBR(divisor);
