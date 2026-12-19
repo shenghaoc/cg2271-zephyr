@@ -6,6 +6,7 @@
  */
 
 #include <zephyr/kernel.h>
+#include <zephyr/irq.h>
 #include <zephyr/portability/cmsis_os2.h>
 #include <fsl_device_registers.h>
 
@@ -45,7 +46,7 @@
 #define BAUD_RATE 9600
 #define UART_TX_PORTE0 0
 #define UART_RX_PORTE1 1
-#define UART1_INT_PRIO 128
+#define UART1_INT_PRIO 2 // Cortex-M0+ has 4 levels; was 128 (= 128 >> 6) on the NVIC
 
 #define c 261
 #define d 294
@@ -236,6 +237,8 @@ void initPWM(void) {
     TPM2->CONTROLS[1].CnSC |= (TPM_CnSC_ELSB(1) | TPM_CnSC_MSB(1));
 }
 
+void uart1_isr(const void *arg);
+
 void initUART1(uint32_t baud_rate) {
     uint32_t divisor, bus_clock;
 
@@ -263,13 +266,12 @@ void initUART1(uint32_t baud_rate) {
     UART1->C2 |= ((UART_C2_RE_MASK) | (UART_C2_RIE_MASK));
 
     /* Enable Interrupts */
-    NVIC_SetPriority(UART1_IRQn, UART1_INT_PRIO);
-    NVIC_ClearPendingIRQ(UART1_IRQn);
-    NVIC_EnableIRQ(UART1_IRQn);
+    IRQ_CONNECT(UART1_IRQn, UART1_INT_PRIO, uart1_isr, NULL, 0);
+    irq_enable(UART1_IRQn);
 
 }
 
-void UART1_IRQHandler(void) {
+void uart1_isr(const void *arg) {
     if ((UART1->S1 & UART_S1_RDRF_MASK)) {
         rx_data = UART1->D;
 
