@@ -1,0 +1,33 @@
+/*
+ * The robot car uses pins that the FRDM-KL25Z board file gives to other
+ * peripherals. Turn those peripherals off so that no Zephyr driver can
+ * claim the pins.
+ */
+
+/ {
+	chosen {
+		/* UART0 is off (see below), so there is no console or shell UART. */
+		/delete-property/ zephyr,console;
+		/delete-property/ zephyr,shell-uart;
+	};
+};
+
+/* PTA1/PTA2: green LEDs 6 and 7 */
+&uart0 {
+	status = "disabled";
+};
+
+/* PTC4 (CS), PTC5, PTC6, PTC7: red LEDs 4, 3, 2 and 7 */
+&spi0 {
+	status = "disabled";
+};
+
+/* PTE1: UART1 RX, the command input */
+&spi1 {
+	status = "disabled";
+};
+
+/* PTB2: left front wheel (TPM2_CH0) */
+&adc0 {
+	status = "disabled";
+};
