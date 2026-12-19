@@ -4,6 +4,8 @@
  * claim the pins.
  */
 
+#include <zephyr/dt-bindings/pwm/pwm.h>
+
 / {
 	/*
 	 * The two rows of 8 LEDs, in the order main.c lights them. All are
@@ -26,6 +28,25 @@
 			      <&gpiod 4 GPIO_ACTIVE_HIGH>,
 			      <&gpioa 2 GPIO_ACTIVE_HIGH>,
 			      <&gpioa 1 GPIO_ACTIVE_HIGH>;
+
+		/*
+		 * The PWM outputs, named by timer channel as main.c names
+		 * them (movePWM0_CH0() and so on). The motors run at 250 Hz.
+		 * The buzzer period changes with each note, so its 440 Hz
+		 * here is only a nominal value.
+		 */
+		pwms = <&tpm0 0 PWM_HZ(250) PWM_POLARITY_NORMAL>, /* PTC1 */
+		       <&tpm0 1 PWM_HZ(250) PWM_POLARITY_NORMAL>, /* PTC2 */
+		       <&tpm0 2 PWM_HZ(250) PWM_POLARITY_NORMAL>, /* PTE29 */
+		       <&tpm0 3 PWM_HZ(250) PWM_POLARITY_NORMAL>, /* PTE30 */
+		       <&tpm0 4 PWM_HZ(250) PWM_POLARITY_NORMAL>, /* PTE31 */
+		       <&tpm0 5 PWM_HZ(250) PWM_POLARITY_NORMAL>, /* PTD5 */
+		       <&tpm2 0 PWM_HZ(250) PWM_POLARITY_NORMAL>, /* PTB2 */
+		       <&tpm2 1 PWM_HZ(250) PWM_POLARITY_NORMAL>, /* PTB3 */
+		       <&tpm1 0 PWM_HZ(440) PWM_POLARITY_NORMAL>; /* PTB0 */
+		pwm-names = "tpm0-ch0", "tpm0-ch1", "tpm0-ch2", "tpm0-ch3",
+			    "tpm0-ch4", "tpm0-ch5", "tpm2-ch0", "tpm2-ch1",
+			    "buzzer";
 	};
 
 	chosen {
@@ -88,4 +109,47 @@
 	pinctrl-0 = <&uart1_default>;
 	pinctrl-names = "default";
 	status = "okay";
+};
+
+/*
+ * The timers. The board file puts TPM0 on PTD0..PTD5, TPM1 on PTE20/21 and
+ * TPM2 on PTE22/23. The car uses other pins, and PTD4 is a green LED, so
+ * replace the pin lists. The mux values are the ones main.c writes.
+ */
+&tpm0_default {
+	group0 {
+		pinmux = <TPM0_CH0_PTC1>,
+			 <TPM0_CH1_PTC2>,
+			 <TPM0_CH2_PTE29>,
+			 <TPM0_CH3_PTE30>,
+			 <TPM0_CH4_PTE31>,
+			 <TPM0_CH5_PTD5>;
+	};
+};
+
+/* Buzzer */
+&tpm1_default {
+	group0 {
+		pinmux = <TPM1_CH0_PTB0>;
+	};
+};
+
+&tpm2_default {
+	group0 {
+		pinmux = <TPM2_CH0_PTB2>,
+			 <TPM2_CH1_PTB3>;
+	};
+};
+
+/* Prescaler 128, as main.c sets with TPM_SC_PS(7). */
+&tpm0 {
+	prescaler = <128>;
+};
+
+&tpm1 {
+	prescaler = <128>;
+};
+
+&tpm2 {
+	prescaler = <128>;
 };
