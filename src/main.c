@@ -46,9 +46,11 @@ osEventFlagsId_t moving_flag;
 
 osThreadId_t finish_tone_flag, connecting_tone_flag, connecting_flash_flag, main_flag, wheel_control_flag;
 
-osMutexId_t buzzerMutex;
+// Only one thread at a time may use the buzzer
+K_MUTEX_DEFINE(buzzerMutex);
 
-osSemaphoreId_t mySem_Wheels;
+// Given once per wheel command; starts at 0, limit MSG_COUNT
+K_SEM_DEFINE(mySem_Wheels, 0, MSG_COUNT);
 
 enum color_t {
     Red, Green
@@ -293,13 +295,13 @@ void connected_tone_thread(void *argument) {
     int i = 0;
     for (;;) {
         // connected only after both connecting tone and green led flashed twice!
-        osMutexAcquire(buzzerMutex, osWaitForever);
+        k_mutex_lock(&buzzerMutex, K_FOREVER);
 
         i = (i + 1) % 11;
         generateSound(melody_connected[i]);
         k_msleep(1000);
 
-        osMutexRelease(buzzerMutex);
+        k_mutex_unlock(&buzzerMutex);
     }
 }
 
@@ -307,7 +309,7 @@ void finish_tone_thread(void *argument) {
     //...
     for (;;) {
         osThreadFlagsWait(0x0001, osFlagsWaitAny, osWaitForever);
-        osMutexAcquire(buzzerMutex, osWaitForever);
+        k_mutex_lock(&buzzerMutex, K_FOREVER);
 
         generateSound(0);
         k_msleep(500);
@@ -318,7 +320,7 @@ void finish_tone_thread(void *argument) {
         generateSound(0);
         k_msleep(500);
 
-        osMutexRelease(buzzerMutex);
+        k_mutex_unlock(&buzzerMutex);
     }
 }
 
@@ -360,7 +362,7 @@ void connecting_tone_thread(void *argument) {
     for (;;) {
         osThreadFlagsWait(0x0001, osFlagsWaitAny, osWaitForever);
 
-        osMutexAcquire(buzzerMutex, osWaitForever);
+        k_mutex_lock(&buzzerMutex, K_FOREVER);
 
         // total 2 * 1750 + 500 = 4000 ticks
         for (int i = 0; i < 2; i++) {
@@ -370,7 +372,7 @@ void connecting_tone_thread(void *argument) {
         generateSound(0);
         k_msleep(500);
 
-        osMutexRelease(buzzerMutex);
+        k_mutex_unlock(&buzzerMutex);
 
         // Set up the threads in connected state and terminate itself
         osThreadNew(connected_tone_thread, NULL, NULL);
@@ -404,7 +406,7 @@ void wheel_control_thread(void *argument) {
     //...
 
     for (;;) {
-        osSemaphoreAcquire(mySem_Wheels, osWaitForever);
+        k_sem_take(&mySem_Wheels, K_FOREVER);
         if (osThreadFlagsGet() & 0x0001) {
             osThreadFlagsClear(0x0001);
 
@@ -508,7 +510,7 @@ void app_main(void *argument) {
                     }
                 }
             }
-            osSemaphoreRelease(mySem_Wheels);
+            k_sem_give(&mySem_Wheels);
         }
 
 
@@ -525,12 +527,6 @@ int main(void) {
     // main() has a higher priority than every thread below, so none of them runs before it returns.
 
     moving_flag = osEventFlagsNew(NULL);
-
-    // mutexes
-    buzzerMutex = osMutexNew(NULL);
-
-    // semaphore
-    mySem_Wheels = osSemaphoreNew(MSG_COUNT, 0, NULL);
 
     // message
     coordMsg = osMessageQueueNew(MSG_COUNT, sizeof(myDataPkt), NULL);
