@@ -297,7 +297,7 @@ void connected_tone_thread(void *argument) {
 
         i = (i + 1) % 11;
         generateSound(melody_connected[i]);
-        osDelay(1000);
+        k_msleep(1000);
 
         osMutexRelease(buzzerMutex);
     }
@@ -310,13 +310,13 @@ void finish_tone_thread(void *argument) {
         osMutexAcquire(buzzerMutex, osWaitForever);
 
         generateSound(0);
-        osDelay(500);
+        k_msleep(500);
         for (int i = 0; i < 2; i++) {
             generateSound(melody_finish[i]);
-            osDelay(500);
+            k_msleep(500);
         }
         generateSound(0);
-        osDelay(500);
+        k_msleep(500);
 
         osMutexRelease(buzzerMutex);
     }
@@ -328,10 +328,10 @@ void green_thread(void *argument) {
     for (;;) {
         if (osEventFlagsGet(moving_flag) == 0x0000001) {
             led_control(Green, led_off);
-            osDelay(1000);
+            k_msleep(1000);
             i = (i + 1) % 8;
             gpio_pin_set_dt(&green_LED[i], 1);
-            osDelay(1000);
+            k_msleep(1000);
         } else {
             // always on
             led_control(Green, led_on);
@@ -349,9 +349,9 @@ void red_thread(void *argument) {
             delay = 250;
         }
         led_control(Red, led_on);
-        osDelay(delay);
+        k_msleep(delay);
         led_control(Red, led_off);
-        osDelay(delay);
+        k_msleep(delay);
     }
 }
 
@@ -365,10 +365,10 @@ void connecting_tone_thread(void *argument) {
         // total 2 * 1750 + 500 = 4000 ticks
         for (int i = 0; i < 2; i++) {
             generateSound(melody_connecting[i]);
-            osDelay(1750);
+            k_msleep(1750);
         }
         generateSound(0);
-        osDelay(500);
+        k_msleep(500);
 
         osMutexRelease(buzzerMutex);
 
@@ -388,9 +388,9 @@ void connecting_flash_thread(void *argument) {
         // flash twice, total 2 * 2 * 1000 = 4000 ticks
         for (int i = 0; i < 2; i++) {
             led_control(Green, led_on);
-            osDelay(1000);
+            k_msleep(1000);
             led_control(Green, led_off);
-            osDelay(1000);
+            k_msleep(1000);
         }
 
         // Set up the threads in connected state and terminate itself
