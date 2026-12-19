@@ -141,15 +141,28 @@
 	};
 };
 
+/*
+ * The clock the TPM counters really run from. Zephyr's SoC code selects
+ * TPMSRC = 1, which is MCGPLLCLK/2 = 48 MHz on this board. The SoC file
+ * names the bus clock for the TPMs, which is 24 MHz, so the PWM driver
+ * would work with half the real rate and every frequency would come out
+ * doubled. 5 is kCLOCK_PllFllSelClk in the NXP clock driver, the clock
+ * that TPMSRC = 1 selects; the SIM binding has no name for it.
+ */
+#define TPM_COUNTER_CLK 5
+
 /* Prescaler 128, as main.c sets with TPM_SC_PS(7). */
 &tpm0 {
+	clocks = <&sim KINETIS_SIM_CLOCK(TPM_COUNTER_CLK, 0x103c, 24)>;
 	prescaler = <128>;
 };
 
 &tpm1 {
+	clocks = <&sim KINETIS_SIM_CLOCK(TPM_COUNTER_CLK, 0x103c, 25)>;
 	prescaler = <128>;
 };
 
 &tpm2 {
+	clocks = <&sim KINETIS_SIM_CLOCK(TPM_COUNTER_CLK, 0x103c, 26)>;
 	prescaler = <128>;
 };
