@@ -13,6 +13,13 @@
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/drivers/uart.h>
 
+#include <array>
+
+#include "units.h"
+
+using units::DutyPercent;
+using units::Hertz;
+
 #define MSG_COUNT 1
 
 #define NUM_LEDS 8 // per row
@@ -45,6 +52,70 @@ enum class Note : uint32_t {
     C = 523,
 };
 
+constexpr Hertz note_frequency(Note note) {
+    return Hertz(static_cast<uint32_t>(note));
+}
+
+enum class LedColor {
+    Red,
+    Green
+};
+
+enum class LedState {
+    On,
+    Off
+};
+
+enum class Command {
+    Connect,
+    Finish,
+    Drive
+};
+
+// The protocol's neutral band is kept exactly as the original car used it.
+// The endpoints themselves are outside the dead zone.
+constexpr uint8_t kDeadZoneLow = 0x71;
+constexpr uint8_t kDeadZoneHigh = 0x8F;
+
+constexpr bool in_dead_zone(uint8_t value) {
+    return value > kDeadZoneLow && value < kDeadZoneHigh;
+}
+
+// |v - 128| / 2, the duty the original app_main computed with two branches.
+constexpr uint8_t duty_percent(uint8_t value) {
+    return static_cast<uint8_t>((value > 128 ? value - 128 : 128 - value) / 2);
+}
+
+constexpr bool duty_percent_range_fits() {
+    for (uint32_t value = 0; value <= 0xFF; ++value) {
+        if (duty_percent(static_cast<uint8_t>(value)) > DutyPercent::kMax) {
+            return false;
+        }
+    }
+    return true;
+}
+
+constexpr Command decode_command(uint8_t x, uint8_t y) {
+    (void)y;
+    if (x == 0x00) {
+        return Command::Connect;
+    }
+    if (x == 0x01) {
+        return Command::Finish;
+    }
+    return Command::Drive;
+}
+
+static_assert(kDeadZoneLow == 0x71 && kDeadZoneHigh == 0x8F,
+              "the dead-zone limits are part of the protocol");
+static_assert(kDeadZoneLow < kDeadZoneHigh,
+              "the dead-zone limits must be in ascending order");
+static_assert(!in_dead_zone(kDeadZoneLow) && in_dead_zone(kDeadZoneLow + 1) &&
+                  in_dead_zone(kDeadZoneHigh - 1) && !in_dead_zone(kDeadZoneHigh),
+              "the dead zone is strictly inside its two limits");
+static_assert(duty_percent_range_fits(),
+              "no 8-bit axis value may produce a duty above 100 percent");
+
 
 // Bit 0 is set while the car is moving. The LED threads read it.
 K_EVENT_DEFINE(moving_flag);
@@ -63,14 +134,6 @@ K_MUTEX_DEFINE(buzzerMutex);
 // Given once per wheel command; starts at 0, limit MSG_COUNT
 K_SEM_DEFINE(mySem_Wheels, 0, MSG_COUNT);
 
-enum color_t {
-    Red, Green
-};
-
-enum state_t {
-    led_on, led_off
-};
-
 volatile uint8_t rx_data = 0;
 volatile uint8_t prev_num = 0;
 volatile uint8_t has_prev = 0;
@@ -86,16 +149,51 @@ K_MSGQ_DEFINE(coordMsg, sizeof(myDataPkt), MSG_COUNT, 1);
 
 
 // can avoid two different functions for red LED since only delay changes
-volatile uint32_t motor_frequency = 250;
+static constexpr Hertz motor_frequency{250};
 volatile uint8_t r = 0;//myRXData.x - 110 ;
 volatile uint8_t l = 0; //(myRXData.y - 110);
 
-int melody_connecting[] = {static_cast<int>(Note::a), static_cast<int>(Note::g)};
-int melody_connected[] = {static_cast<int>(Note::C), static_cast<int>(Note::b), static_cast<int>(Note::g),
-                          static_cast<int>(Note::C), static_cast<int>(Note::b), static_cast<int>(Note::e),
-                          static_cast<int>(Note::C), static_cast<int>(Note::c), static_cast<int>(Note::g),
-                          static_cast<int>(Note::a), static_cast<int>(Note::C)};
-int melody_finish[] = {static_cast<int>(Note::g), static_cast<int>(Note::a)};
+static constexpr std::array<Note, 2> melody_connecting = {Note::a, Note::g};
+static constexpr std::array<Note, 11> melody_connected = {
+    Note::C, Note::b, Note::g, Note::C, Note::b, Note::e,
+    Note::C, Note::c, Note::g, Note::a, Note::C,
+};
+static constexpr std::array<Note, 2> melody_finish = {Note::g, Note::a};
+
+// boards/frdm_kl25z.overlay selects the 48 MHz TPM counter clock and a
+// prescaler of 128. That makes the PWM counter 375000 Hz, the value
+// pwm_get_cycles_per_sec() reports at run time. The KL25Z TPM is 16-bit and
+// the driver rejects a period of 0 or 0xFFFF, so a usable period is 1..0xFFFE.
+constexpr uint32_t kPwmClockHz = 48'000'000;
+constexpr uint32_t kPwmPrescaler = 128;
+constexpr uint32_t kPwmCounterHz = kPwmClockHz / kPwmPrescaler;
+constexpr uint32_t kPwmPeriodCeiling = 0xFFFF;
+
+constexpr uint32_t pwm_period_at_configured_clock(Hertz frequency) {
+    return kPwmCounterHz / frequency.value() - 1;
+}
+
+constexpr std::array<Note, 8> kAllNotes = {
+    Note::c, Note::d, Note::e, Note::f, Note::g, Note::a, Note::b, Note::C,
+};
+
+constexpr bool all_note_periods_fit() {
+    for (const Note note : kAllNotes) {
+        const uint32_t period = pwm_period_at_configured_clock(note_frequency(note));
+        if (period == 0 || period >= kPwmPeriodCeiling) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static_assert(kPwmCounterHz == 375000,
+              "the configured TPM clock and prescaler give 375000 Hz");
+static_assert(all_note_periods_fit(),
+              "every note's period must fit the TPM's 16-bit MOD register");
+static_assert(pwm_period_at_configured_clock(motor_frequency) > 0 &&
+                  pwm_period_at_configured_clock(motor_frequency) < kPwmPeriodCeiling,
+              "the motor period must fit the TPM's 16-bit MOD register");
 
 static const struct gpio_dt_spec red_LED[] = {
         DT_FOREACH_PROP_ELEM_SEP(USER_NODE, red_gpios, GPIO_DT_SPEC_GET_BY_IDX, (,))
@@ -193,16 +291,16 @@ void initUART1(void) {
 }
 
 // flash entire rows
-void led_control(enum color_t color, enum state_t state) {
-    const struct gpio_dt_spec *row = (color == Red) ? red_LED : green_LED;
+void led_control(LedColor color, LedState state) {
+    const struct gpio_dt_spec *row = (color == LedColor::Red) ? red_LED : green_LED;
 
     for (int i = 0; i < NUM_LEDS; i++) {
-        gpio_pin_set_dt(&row[i], state == led_on);
+        gpio_pin_set_dt(&row[i], state == LedState::On);
     }
 }
 
 //modValue(pwm, freq) calculates the required MOD value for a given frequency, freq.
-int modValue(const struct pwm_dt_spec *pwm, int freq) {
+int modValue(const struct pwm_dt_spec *pwm, Hertz freq) {
     uint64_t counts_per_sec;
 
     // The timer clock after prescaling by 128. The driver reports it from the
@@ -210,44 +308,44 @@ int modValue(const struct pwm_dt_spec *pwm, int freq) {
     if (pwm_get_cycles_per_sec(pwm->dev, pwm->channel, &counts_per_sec) != 0) {
         return 0;
     }
-    return ((uint32_t) counts_per_sec / freq) - 1;
+    return ((uint32_t) counts_per_sec / freq.value()) - 1;
 }
 
 // The driver writes these two counts to MOD and CnV, as the register code did
-void movePWM(const struct pwm_dt_spec *pwm, int duty_cycle) {
+void movePWM(const struct pwm_dt_spec *pwm, DutyPercent duty_cycle) {
     int mod = modValue(pwm, motor_frequency);
 
-    pwm_set_cycles(pwm->dev, pwm->channel, mod, mod * duty_cycle / 100, pwm->flags);
+    pwm_set_cycles(pwm->dev, pwm->channel, mod, mod * duty_cycle.value() / 100, pwm->flags);
 }
 
-void movePWM0_CH0(int duty_cycle) {
+void movePWM0_CH0(DutyPercent duty_cycle) {
     movePWM(&pwm0_ch[0], duty_cycle);
 }
 
-void movePWM0_CH1(int duty_cycle) {
+void movePWM0_CH1(DutyPercent duty_cycle) {
     movePWM(&pwm0_ch[1], duty_cycle);
 }
 
-void movePWM0_CH2(int duty_cycle) {
+void movePWM0_CH2(DutyPercent duty_cycle) {
     movePWM(&pwm0_ch[2], duty_cycle);
 }
 
-void movePWM0_CH3(int duty_cycle) {
+void movePWM0_CH3(DutyPercent duty_cycle) {
     movePWM(&pwm0_ch[3], duty_cycle);
 }
 
-void movePWM0_CH4(int duty_cycle) {
+void movePWM0_CH4(DutyPercent duty_cycle) {
     movePWM(&pwm0_ch[4], duty_cycle);
 }
 
-void movePWM0_CH5(int duty_cycle) {
+void movePWM0_CH5(DutyPercent duty_cycle) {
     movePWM(&pwm0_ch[5], duty_cycle);
 }
 
-void generateSound(int freq) {
+void generateSound(Hertz freq) {
     // 0 means silence: keep the period and set the pulse to 0. A period of 0 is
     // not valid, and dividing by a frequency of 0 traps.
-    if (freq == 0) {
+    if (freq.value() == 0) {
         pwm_set_cycles(buzzer_pwm.dev, buzzer_pwm.channel, buzzer_period, 0, buzzer_pwm.flags);
         return;
     }
@@ -256,11 +354,11 @@ void generateSound(int freq) {
 }
 
 
-void movePWM2_CH0(int duty_cycle) {
+void movePWM2_CH0(DutyPercent duty_cycle) {
     movePWM(&pwm2_ch[0], duty_cycle);
 }
 
-void movePWM2_CH1(int duty_cycle) {
+void movePWM2_CH1(DutyPercent duty_cycle) {
     movePWM(&pwm2_ch[1], duty_cycle);
 }
 
@@ -272,21 +370,21 @@ void initPWM(void) {
         if (!pwm_is_ready_dt(&pwm0_ch[i])) {
             return;
         }
-        movePWM(&pwm0_ch[i], 0);
+        movePWM(&pwm0_ch[i], DutyPercent{0});
     }
 
     for (size_t i = 0; i < ARRAY_SIZE(pwm2_ch); i++) {
         if (!pwm_is_ready_dt(&pwm2_ch[i])) {
             return;
         }
-        movePWM(&pwm2_ch[i], 0);
+        movePWM(&pwm2_ch[i], DutyPercent{0});
     }
 
     if (!pwm_is_ready_dt(&buzzer_pwm)) {
         return;
     }
-    buzzer_period = modValue(&buzzer_pwm, static_cast<int>(Note::a));
-    generateSound(0);
+    buzzer_period = modValue(&buzzer_pwm, note_frequency(Note::a));
+    generateSound(Hertz{0});
 }
 
 // Every thread has its own 512-byte stack
@@ -338,8 +436,8 @@ void connected_tone_thread(void *argument, void *unused2, void *unused3) {
         // connected only after both connecting tone and green led flashed twice!
         k_mutex_lock(&buzzerMutex, K_FOREVER);
 
-        i = (i + 1) % 11;
-        generateSound(melody_connected[i]);
+        i = (i + 1) % static_cast<int>(melody_connected.size());
+        generateSound(note_frequency(melody_connected[i]));
         k_msleep(1000);
 
         k_mutex_unlock(&buzzerMutex);
@@ -352,13 +450,13 @@ void finish_tone_thread(void *argument, void *unused2, void *unused3) {
         k_event_wait_safe(&finish_tone_flag, 0x0001, false, K_FOREVER);
         k_mutex_lock(&buzzerMutex, K_FOREVER);
 
-        generateSound(0);
+        generateSound(Hertz{0});
         k_msleep(500);
-        for (int i = 0; i < 2; i++) {
-            generateSound(melody_finish[i]);
+        for (size_t i = 0; i < melody_finish.size(); i++) {
+            generateSound(note_frequency(melody_finish[i]));
             k_msleep(500);
         }
-        generateSound(0);
+        generateSound(Hertz{0});
         k_msleep(500);
 
         k_mutex_unlock(&buzzerMutex);
@@ -370,14 +468,14 @@ void green_thread(void *argument, void *unused2, void *unused3) {
     int i = 0;
     for (;;) {
         if (k_event_test(&moving_flag, 0x0000001) == 0x0000001) {
-            led_control(Green, led_off);
+            led_control(LedColor::Green, LedState::Off);
             k_msleep(1000);
             i = (i + 1) % 8;
             gpio_pin_set_dt(&green_LED[i], 1);
             k_msleep(1000);
         } else {
             // always on
-            led_control(Green, led_on);
+            led_control(LedColor::Green, LedState::On);
         }
     }
 }
@@ -391,9 +489,9 @@ void red_thread(void *argument, void *unused2, void *unused3) {
         } else {
             delay = 250;
         }
-        led_control(Red, led_on);
+        led_control(LedColor::Red, LedState::On);
         k_msleep(delay);
-        led_control(Red, led_off);
+        led_control(LedColor::Red, LedState::Off);
         k_msleep(delay);
     }
 }
@@ -406,11 +504,11 @@ void connecting_tone_thread(void *argument, void *unused2, void *unused3) {
         k_mutex_lock(&buzzerMutex, K_FOREVER);
 
         // total 2 * 1750 + 500 = 4000 ticks
-        for (int i = 0; i < 2; i++) {
-            generateSound(melody_connecting[i]);
+        for (size_t i = 0; i < melody_connecting.size(); i++) {
+            generateSound(note_frequency(melody_connecting[i]));
             k_msleep(1750);
         }
-        generateSound(0);
+        generateSound(Hertz{0});
         k_msleep(500);
 
         k_mutex_unlock(&buzzerMutex);
@@ -432,10 +530,10 @@ void connecting_flash_thread(void *argument, void *unused2, void *unused3) {
         k_event_wait_safe(&connecting_flash_flag, 0x0001, false, K_FOREVER);
 
         // flash twice, total 2 * 2 * 1000 = 4000 ticks
-        for (int i = 0; i < 2; i++) {
-            led_control(Green, led_on);
+        for (size_t i = 0; i < 2; i++) {
+            led_control(LedColor::Green, LedState::On);
             k_msleep(1000);
-            led_control(Green, led_off);
+            led_control(LedColor::Green, LedState::Off);
             k_msleep(1000);
         }
 
@@ -455,20 +553,20 @@ void wheel_control_thread(void *argument, void *unused2, void *unused3) {
             k_event_clear(&wheel_control_flag, 0x0001);
 
             //Right drive (Back)
-            movePWM0_CH2(0);
-            movePWM0_CH5(0);
+            movePWM0_CH2(DutyPercent{0});
+            movePWM0_CH5(DutyPercent{0});
             //Right Drive(Front)
-            movePWM0_CH3(r);
-            movePWM0_CH1(r);
+            movePWM0_CH3(DutyPercent{r});
+            movePWM0_CH1(DutyPercent{r});
         } else if (k_event_test(&wheel_control_flag, 0x0002)) {
             k_event_clear(&wheel_control_flag, 0x0002);
 
             //Right drive (Back)
-            movePWM0_CH2(r);
-            movePWM0_CH5(r);
+            movePWM0_CH2(DutyPercent{r});
+            movePWM0_CH5(DutyPercent{r});
             //Right Drive(Front)
-            movePWM0_CH3(0);
-            movePWM0_CH1(0);
+            movePWM0_CH3(DutyPercent{0});
+            movePWM0_CH1(DutyPercent{0});
         }
 
         if (k_event_test(&wheel_control_flag, 0x0004)) {
@@ -476,20 +574,20 @@ void wheel_control_thread(void *argument, void *unused2, void *unused3) {
 
             // move
             //Left Drive
-            movePWM2_CH1(l);
-            movePWM0_CH0(l);
+            movePWM2_CH1(DutyPercent{l});
+            movePWM0_CH0(DutyPercent{l});
             // left drive
-            movePWM2_CH0(0);
-            movePWM0_CH4(0);
+            movePWM2_CH0(DutyPercent{0});
+            movePWM0_CH4(DutyPercent{0});
         } else if (k_event_test(&wheel_control_flag, 0x0008)) {
             k_event_clear(&wheel_control_flag, 0x0008);
 
             //Left Drive
-            movePWM2_CH1(0);
-            movePWM0_CH0(0);
+            movePWM2_CH1(DutyPercent{0});
+            movePWM0_CH0(DutyPercent{0});
             // left drive
-            movePWM2_CH0(l);
-            movePWM0_CH4(l);
+            movePWM2_CH0(DutyPercent{l});
+            movePWM0_CH4(DutyPercent{l});
         }
     }
 }
@@ -505,10 +603,11 @@ void app_main(void *argument, void *unused2, void *unused3) {
         k_msgq_get(&coordMsg, &myRXData, K_FOREVER);
 				x = myRXData.x;
 				y = myRXData.y;
-        if (x == 0x00) {
+        const Command command = decode_command(x, y);
+        if (command == Command::Connect) {
             k_event_post(&connecting_tone_flag, 0x0001);
             k_event_post(&connecting_flash_flag, 0x0001);
-        } else if (x == 0x01) {
+        } else if (command == Command::Finish) {
             // press music icon to play finish tone
             k_event_post(&finish_tone_flag, 0x0001);
         } else {
@@ -516,10 +615,10 @@ void app_main(void *argument, void *unused2, void *unused3) {
             l = 1;
             r = 1;
             // Start of Wheel_control
-            if (x > 0x71 && x < 0x8F) {
+            if (in_dead_zone(x)) {
                 l = 0;
             }
-            if (y > 0x71 && y < 0x8F) {
+            if (in_dead_zone(y)) {
                 r = 0;
             }
 
@@ -531,12 +630,10 @@ void app_main(void *argument, void *unused2, void *unused3) {
                 if (r == 1) {
                     //for Right
                     if (y > 128) {
-                        r = y - 128;
-                        r = r / 2;
+                        r = duty_percent(y);
                         k_event_post(&wheel_control_flag, 0x0001);
                     } else {
-                        r = 128 - y;
-                        r = r / 2;
+                        r = duty_percent(y);
                         k_event_post(&wheel_control_flag, 0x0002);
                     }
                 }
@@ -544,12 +641,10 @@ void app_main(void *argument, void *unused2, void *unused3) {
                 if (l == 1) {
                     //for left
                     if (x > 128) {
-                        l = x - 128;
-                        l = l / 2;
+                        l = duty_percent(x);
                         k_event_post(&wheel_control_flag, 0x0004);
                     } else {
-                        l = 128 - x;
-                        l = l / 2;
+                        l = duty_percent(x);
                         k_event_post(&wheel_control_flag, 0x0008);
                     }
                 }
