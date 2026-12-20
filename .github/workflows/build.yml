@@ -67,3 +67,76 @@ jobs:
             build/frdm_kl25z/zephyr/zephyr.elf
             build/frdm_kl25z/zephyr/zephyr.bin
           if-no-files-found: ignore
+
+  drivability-sweep:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/zephyrproject-rtos/ci:v0.29.4
+      options: --user root
+    env:
+      ZEPHYR_WORKSPACE: ${{ github.workspace }}/../zephyrproject
+      ZEPHYR_BASE: ${{ github.workspace }}/../zephyrproject/zephyr
+      ZEPHYR_SDK_INSTALL_DIR: /opt/toolchains/zephyr-sdk-1.0.1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Allow git to use the mounted workspace
+        run: git config --global --add safe.directory '*'
+
+      - name: Check whether the sweep inputs changed
+        id: changes
+        if: github.event_name == 'pull_request'
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          git fetch --no-tags --depth=1 origin "$base"
+          git diff --name-only "$base" HEAD > changed-files.txt
+          cat changed-files.txt
+          if grep -Eq '^(tests/drive/|src/|Kconfig|scripts/drive_sweep\.py)' changed-files.txt; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up the Zephyr v4.5.1 workspace (west)
+        if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.run == 'true'
+        run: |
+          git clone --depth 1 --branch v4.5.1 \
+            https://github.com/zephyrproject-rtos/zephyr "$ZEPHYR_WORKSPACE/zephyr"
+          cd "$ZEPHYR_WORKSPACE"
+          west init -l zephyr
+          west config manifest.project-filter -- '-.*,+cmsis,+cmsis_6,+hal_nxp,+hal_nordic'
+          west update --narrow -o=--depth=1
+
+      - name: Install plotting dependencies
+        if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.run == 'true'
+        run: python3 -m pip install -q numpy matplotlib
+
+      - name: Build the drive binary (twister --build-only)
+        if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.run == 'true'
+        run: |
+          "$ZEPHYR_BASE/scripts/twister" -T tests/drive -p native_sim \
+            --build-only -O twister-out/drive-build --inline-logs
+
+      - name: Run the drivability sweep
+        if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.run == 'true'
+        run: |
+          exe=$(find twister-out/drive-build -name zephyr.exe | head -n 1)
+          test -n "$exe"
+          python3 scripts/drive_sweep.py --out-dir drivability-results "$exe"
+
+      - name: Plot the sweep
+        if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.run == 'true'
+        run: |
+          python3 scripts/plot_drive.py drivability-results/drive-sweep.csv \
+            --trajectories drivability-results/drive-trajectories.csv \
+            --traj-variant A --traj-reaction 250 --traj-delay 100 --traj-pdrop 0 \
+            --out-dir drivability-results
+
+      - name: Upload sweep CSV, trajectories and plots
+        if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: drivability-sweep
+          path: drivability-results/
+          if-no-files-found: ignore

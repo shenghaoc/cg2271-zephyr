@@ -79,10 +79,11 @@ ZTEST(drive, test_01_drive_scenario)
 	drive_sim_stop();
 	r = drive_sim_result();
 
-	printk("drive: course=%s finished=%s wall_hits=%d timed_out=%s lap_time_ms=%lld "
-	       "mean_path_error_mm=%d max_path_error_mm=%d swapped_ms=%lld\n",
-	       course->name, r->finished ? "yes" : "no", r->wall_hits,
-	       r->timed_out ? "yes" : "no", (long long)r->lap_time_ms,
+	/* One CSV line per run, parsed by scripts/drive_sweep.py. */
+	printk("%s,A,%d,%d,%d,%d,%d,%d,%d,%s,%d,%lld,%d,%d,%lld\n",
+	       course->name, cfg.reaction_ms, cfg.bt_delay_ms, cfg.bt_jitter_ms,
+	       cfg.p_drop_permille, cfg.thumb_noise, cfg.update_ms, cfg.seed,
+	       r->finished ? "yes" : "no", r->wall_hits, (long long)r->lap_time_ms,
 	       (int)(r->mean_path_error_m * 1000.0 + 0.5),
 	       (int)(r->max_path_error_m * 1000.0 + 0.5), (long long)r->swapped_ms);
 
@@ -91,7 +92,10 @@ ZTEST(drive, test_01_drive_scenario)
 		     "run ended without finish, wall hit or timeout");
 	zassert_true(r->mean_path_error_m >= 0.0);
 	zassert_true(r->max_path_error_m + 1e-6 >= r->mean_path_error_m);
+	zassert_true(r->swapped_ms >= 0);
 	zassert_true(r->finished || r->lap_time_ms == -1);
+	zassert_true(!r->finished || r->wall_hits == 0, "a finished run has no wall hit");
+	zassert_true(r->wall_hits <= 1, "a wall hit ends the run");
 
 	/*
 	 * The straight corridor with an ideal Bluetooth link is the one

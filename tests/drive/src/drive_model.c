@@ -587,6 +587,17 @@ static void drive_car_thread(void *a, void *b, void *c)
 
 		history_push(now, x, y, theta);
 
+		if (g.cfg.trajectory) {
+			printk("traj,%s,A,%d,%d,%d,%d,%lld,%d,%d,%d,%d,%d\n",
+			       g.course->name, g.cfg.reaction_ms, g.cfg.bt_delay_ms,
+			       g.cfg.p_drop_permille, g.cfg.seed,
+			       (long long)(now - g.sim_start_ms),
+			       (int)lround(x * 1000.0), (int)lround(y * 1000.0),
+			       (int)lround(theta * 1000.0),
+			       (int)lround(duty_l * 1000.0),
+			       (int)lround(duty_r * 1000.0));
+		}
+
 		err = path_distance(g.course, x, y, g.path_length);
 		{
 			k_spinlock_key_t key = k_spin_lock(&g_lock);
