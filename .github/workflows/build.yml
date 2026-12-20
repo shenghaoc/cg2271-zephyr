@@ -1,0 +1,66 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  zephyr:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/zephyrproject-rtos/ci:v0.29.4
+      options: --user root
+    env:
+      ZEPHYR_WORKSPACE: ${{ github.workspace }}/../zephyrproject
+      ZEPHYR_BASE: ${{ github.workspace }}/../zephyrproject/zephyr
+      ZEPHYR_SDK_INSTALL_DIR: /opt/toolchains/zephyr-sdk-1.0.1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Allow git to use the mounted workspace
+        run: git config --global --add safe.directory '*'
+
+      - name: Set up the Zephyr v4.5.1 workspace (west)
+        run: |
+          git clone --depth 1 --branch v4.5.1 \
+            https://github.com/zephyrproject-rtos/zephyr "$ZEPHYR_WORKSPACE/zephyr"
+          cd "$ZEPHYR_WORKSPACE"
+          west init -l zephyr
+          west config manifest.project-filter -- '-.*,+cmsis,+cmsis_6,+hal_nxp,+hal_nordic'
+          west update --narrow -o=--depth=1
+
+      - name: Build frdm_kl25z
+        run: west build -p -b frdm_kl25z -d build/frdm_kl25z .
+
+      - name: Tests on native_sim (twister)
+        run: >
+          "$ZEPHYR_BASE/scripts/twister" -T tests -p native_sim --integration
+          -O twister-out/native_sim --inline-logs
+
+      - name: Stack use per thread on qemu_cortex_m0 (twister)
+        run: |
+          "$ZEPHYR_BASE/scripts/twister" -T tests -p qemu_cortex_m0 --integration \
+            -O twister-out/qemu_cortex_m0 --inline-logs
+          {
+            echo '### Stack use per thread (qemu_cortex_m0)'
+            echo '```'
+            grep -h -A8 '^main.c threads' $(find twister-out/qemu_cortex_m0 -name handler.log) || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: twister-out
+          path: |
+            twister-out/**/twister.json
+            twister-out/**/twister.xml
+            twister-out/**/handler.log
+            twister-out/**/build.log
+            build/frdm_kl25z/zephyr/zephyr.elf
+            build/frdm_kl25z/zephyr/zephyr.bin
+          if-no-files-found: ignore

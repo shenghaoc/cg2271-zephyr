@@ -19,3 +19,48 @@ In a Zephyr workspace environment (`west`, Zephyr SDK, `ZEPHYR_BASE` set):
 west build -b frdm_kl25z .
 west flash
 ```
+
+## native_sim
+
+`boards/native_sim.overlay` gives `main.c` emulated stand-ins with the KL25Z
+labels and numbering (`boards/car_emul.dtsi`): `zephyr,gpio-emul` ports
+`gpioa`/`gpioc`/`gpiod`, `zephyr,fake-pwm` timers `tpm0`..`tpm2` counting at
+375 kHz (48 MHz / 128, so MOD is 1499 at 250 Hz as on the board), and a
+`zephyr,uart-emul` UART labelled `uart1`. `main.c` builds there unchanged:
+
+```
+west build -b native_sim .
+```
+
+## Tests
+
+`tests/app` is a ztest suite that builds the app's own `main.c` (its `main()`
+renamed to `car_main()` at compile time, since ztest owns `main()`), sends
+command bytes into the emulated UART1 and checks the LED pins and every PWM
+`set_cycles` call. Run it with twister:
+
+```
+$ZEPHYR_BASE/scripts/twister -T tests -p native_sim
+$ZEPHYR_BASE/scripts/twister -T tests -p qemu_cortex_m0   # stack use per thread
+```
+
+The `qemu_cortex_m0` run (an ARMv6-M core with 16 KB of RAM, like the
+KL25Z's Cortex-M0+) adds the thread analyzer and prints stack use for each
+of `main.c`'s threads; the thread analyzer is not available on native_sim.
+It uses the emulated drivers too, so the driver part of each call chain is
+not the KL25Z's.
+
+Two things the tests work around, both in `main.c`'s behaviour:
+
+- `green_thread()` lights the green row in a loop with no sleep while the car
+  is stopped. native_sim only advances time while the CPU idles, so the tests
+  keep the car moving whenever `green_thread` runs, and suspend it while they
+  test the stopped state.
+- A command with `y` in the dead zone leaves the right wheels at their last
+  duty (and likewise `x` for the left wheels); `test_03_drive` checks this as
+  the current behaviour.
+
+CI (`.github/workflows/build.yml`) runs in the official Zephyr CI image
+(`ghcr.io/zephyrproject-rtos/ci:v0.29.4`), which provides SDK 1.0.1 and
+the host packages.  It creates a v4.5.1 west workspace narrowed to the
+modules this app needs, builds `frdm_kl25z` and runs both twister targets.

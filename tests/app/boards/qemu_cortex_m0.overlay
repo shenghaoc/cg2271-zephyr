@@ -1,0 +1,13 @@
+/*
+ * qemu_cortex_m0: the same emulated peripherals as native_sim, on an ARMv6-M
+ * core like the KL25Z's Cortex-M0+, so the thread analyzer can measure real
+ * stack use. The board has no node labelled uart1.
+ */
+
+#include "../../../boards/car_emul.dtsi"
+
+/* Commands are two bytes: small FIFOs are enough */
+&uart1 {
+	rx-fifo-size = <16>;
+	tx-fifo-size = <16>;
+};

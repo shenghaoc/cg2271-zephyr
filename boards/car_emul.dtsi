@@ -1,0 +1,109 @@
+/*
+ * Emulated stand-ins for the KL25Z peripherals that src/main.c uses, for
+ * hosts without them (native_sim, and qemu_cortex_m0 for the stack report in
+ * tests/app). Included by boards/native_sim.overlay.
+ *
+ * The emulated controllers carry the KL25Z labels (gpioa, gpioc, gpiod,
+ * tpm0..tpm2, uart1) and the same pin and channel numbers, so the
+ * zephyr,user lists below match boards/frdm_kl25z.overlay entry for entry.
+ * The including file must not already have a node labelled uart1.
+ */
+
+#include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/pwm/pwm.h>
+
+/ {
+	/* GPIO ports A, C and D, emulated. Pin n here stands for PTxn. */
+	gpioa: gpio-emul-a {
+		compatible = "zephyr,gpio-emul";
+		gpio-controller;
+		#gpio-cells = <2>;
+		ngpios = <32>;
+		status = "okay";
+	};
+
+	gpioc: gpio-emul-c {
+		compatible = "zephyr,gpio-emul";
+		gpio-controller;
+		#gpio-cells = <2>;
+		ngpios = <32>;
+		status = "okay";
+	};
+
+	gpiod: gpio-emul-d {
+		compatible = "zephyr,gpio-emul";
+		gpio-controller;
+		#gpio-cells = <2>;
+		ngpios = <32>;
+		status = "okay";
+	};
+
+	/*
+	 * The three timers, faked (CONFIG_PWM_FAKE). The fake reports
+	 * "frequency" as its cycles per second: 48 MHz / 128 = 375000, the
+	 * prescaled TPM clock of the real board, so main.c computes the same
+	 * MOD values (1499 at 250 Hz). The fake takes no flags cell.
+	 */
+	tpm0: fake-pwm-tpm0 {
+		compatible = "zephyr,fake-pwm";
+		#pwm-cells = <2>;
+		frequency = <375000>;
+		status = "okay";
+	};
+
+	tpm1: fake-pwm-tpm1 {
+		compatible = "zephyr,fake-pwm";
+		#pwm-cells = <2>;
+		frequency = <375000>;
+		status = "okay";
+	};
+
+	tpm2: fake-pwm-tpm2 {
+		compatible = "zephyr,fake-pwm";
+		#pwm-cells = <2>;
+		frequency = <375000>;
+		status = "okay";
+	};
+
+	/* Same order as boards/frdm_kl25z.overlay */
+	zephyr,user {
+		red-gpios = <&gpioc 11 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 10 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 6 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 5 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 4 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 3 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 0 GPIO_ACTIVE_HIGH>,
+			    <&gpioc 7 GPIO_ACTIVE_HIGH>;
+		green-gpios = <&gpioc 9 GPIO_ACTIVE_HIGH>,
+			      <&gpioc 8 GPIO_ACTIVE_HIGH>,
+			      <&gpioa 5 GPIO_ACTIVE_HIGH>,
+			      <&gpioa 4 GPIO_ACTIVE_HIGH>,
+			      <&gpioa 12 GPIO_ACTIVE_HIGH>,
+			      <&gpiod 4 GPIO_ACTIVE_HIGH>,
+			      <&gpioa 2 GPIO_ACTIVE_HIGH>,
+			      <&gpioa 1 GPIO_ACTIVE_HIGH>;
+
+		pwms = <&tpm0 0 PWM_HZ(250)>,
+		       <&tpm0 1 PWM_HZ(250)>,
+		       <&tpm0 2 PWM_HZ(250)>,
+		       <&tpm0 3 PWM_HZ(250)>,
+		       <&tpm0 4 PWM_HZ(250)>,
+		       <&tpm0 5 PWM_HZ(250)>,
+		       <&tpm2 0 PWM_HZ(250)>,
+		       <&tpm2 1 PWM_HZ(250)>,
+		       <&tpm1 0 PWM_HZ(440)>;
+		pwm-names = "tpm0-ch0", "tpm0-ch1", "tpm0-ch2", "tpm0-ch3",
+			    "tpm0-ch4", "tpm0-ch5", "tpm2-ch0", "tpm2-ch1",
+			    "buzzer";
+	};
+};
+
+/* UART1, emulated: tests feed it bytes with uart_emul_put_rx_data() */
+/ {
+	uart1: uart-emul-1 {
+		compatible = "zephyr,uart-emul";
+		current-speed = <9600>;
+		status = "okay";
+	};
+};
