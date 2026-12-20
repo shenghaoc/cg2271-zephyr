@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware-and-host-tests:
+    name: frdm_kl25z build and host tests
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/zephyrproject-rtos/ci:v0.29.4
+      options: --user root
+    env:
+      ZEPHYR_SDK_INSTALL_DIR: /opt/toolchains/zephyr-sdk-1.0.1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: cg2271-zephyr
+          persist-credentials: false
+
+      - name: Allow git to use the mounted workspace
+        run: git config --global --add safe.directory '*'
+
+      - name: Set up the Zephyr v4.5.1 workspace (west)
+        run: |
+          west init -l cg2271-zephyr
+          west update --narrow
+
+      - name: Build frdm_kl25z with warnings as errors
+        working-directory: cg2271-zephyr
+        run: west build -p always -b frdm_kl25z . -- -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+
+      - name: Configure host tests
+        working-directory: cg2271-zephyr
+        run: cmake -S tests/host -B build/host -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build host tests
+        working-directory: cg2271-zephyr
+        run: cmake --build build/host --parallel
+
+      - name: Run host tests
+        working-directory: cg2271-zephyr
+        run: ctest --test-dir build/host --output-on-failure
+
+  host-tests-macos:
+    name: Host tests on macOS
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure host tests
+        run: cmake -S tests/host -B build/host -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build host tests
+        run: cmake --build build/host --parallel
+
+      - name: Run host tests
+        run: ctest --test-dir build/host --output-on-failure

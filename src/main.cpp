@@ -16,6 +16,9 @@
 #include <array>
 
 #include "units.h"
+#include "logic/byte_pairing.h"
+#include "logic/duty.h"
+#include "logic/protocol.h"
 #include "zpp/event.h"
 #include "zpp/led.h"
 #include "zpp/msgq.h"
@@ -71,57 +74,6 @@ enum class LedState {
     On,
     Off
 };
-
-enum class Command {
-    Connect,
-    Finish,
-    Drive
-};
-
-// The protocol's neutral band is kept exactly as the original car used it.
-// The endpoints themselves are outside the dead zone.
-constexpr uint8_t kDeadZoneLow = 0x71;
-constexpr uint8_t kDeadZoneHigh = 0x8F;
-
-constexpr bool in_dead_zone(uint8_t value) {
-    return value > kDeadZoneLow && value < kDeadZoneHigh;
-}
-
-// |v - 128| / 2, the duty the original app_main computed with two branches.
-constexpr uint8_t duty_percent(uint8_t value) {
-    return static_cast<uint8_t>((value > 128 ? value - 128 : 128 - value) / 2);
-}
-
-constexpr bool duty_percent_range_fits() {
-    for (uint32_t value = 0; value <= 0xFF; ++value) {
-        if (duty_percent(static_cast<uint8_t>(value)) > DutyPercent::kMax) {
-            return false;
-        }
-    }
-    return true;
-}
-
-constexpr Command decode_command(uint8_t x, uint8_t y) {
-    (void)y;
-    if (x == 0x00) {
-        return Command::Connect;
-    }
-    if (x == 0x01) {
-        return Command::Finish;
-    }
-    return Command::Drive;
-}
-
-static_assert(kDeadZoneLow == 0x71 && kDeadZoneHigh == 0x8F,
-              "the dead-zone limits are part of the protocol");
-static_assert(kDeadZoneLow < kDeadZoneHigh,
-              "the dead-zone limits must be in ascending order");
-static_assert(!in_dead_zone(kDeadZoneLow) && in_dead_zone(kDeadZoneLow + 1) &&
-                  in_dead_zone(kDeadZoneHigh - 1) && !in_dead_zone(kDeadZoneHigh),
-              "the dead zone is strictly inside its two limits");
-static_assert(duty_percent_range_fits(),
-              "no 8-bit axis value may produce a duty above 100 percent");
-
 
 // Bit 0 is set while the car is moving. The LED threads read it.
 K_EVENT_DEFINE(moving_flag);
@@ -612,25 +564,19 @@ void app_main(void *argument, void *unused2, void *unused3) {
         coord_queue.get(myRXData, K_FOREVER);
 				x = myRXData.x;
 				y = myRXData.y;
-        const Command command = decode_command(x, y);
-        if (command == Command::Connect) {
+        const logic::Command command = logic::decode_command(x, y);
+        if (command == logic::Command::Connect) {
             connecting_tone_event.post(0x0001);
             connecting_flash_event.post(0x0001);
-        } else if (command == Command::Finish) {
+        } else if (command == logic::Command::Finish) {
             // press music icon to play finish tone
             finish_tone_event.post(0x0001);
         } else {
-
-            l = 1;
-            r = 1;
+            const logic::AxisDrive left = logic::decode_axis(x);
+            const logic::AxisDrive right = logic::decode_axis(y);
+            l = left.active ? 1 : 0;
+            r = right.active ? 1 : 0;
             // Start of Wheel_control
-            if (in_dead_zone(x)) {
-                l = 0;
-            }
-            if (in_dead_zone(y)) {
-                r = 0;
-            }
-
             if (l == 0 && r == 0) {
                 moving_event.clear(0x0000001);
                 wheel_control_event.post(0x0001 | 0x0004);
@@ -638,22 +584,20 @@ void app_main(void *argument, void *unused2, void *unused3) {
                 moving_event.post(0x0000001);
                 if (r == 1) {
                     //for Right
-                    if (y > 128) {
-                        r = duty_percent(y);
+                    r = right.duty.value();
+                    if (right.above_midpoint) {
                         wheel_control_event.post(0x0001);
                     } else {
-                        r = duty_percent(y);
                         wheel_control_event.post(0x0002);
                     }
                 }
 
                 if (l == 1) {
                     //for left
-                    if (x > 128) {
-                        l = duty_percent(x);
+                    l = left.duty.value();
+                    if (left.above_midpoint) {
                         wheel_control_event.post(0x0004);
                     } else {
-                        l = duty_percent(x);
                         wheel_control_event.post(0x0008);
                     }
                 }
