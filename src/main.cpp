@@ -92,19 +92,11 @@ K_MUTEX_DEFINE(buzzerMutex);
 // Given once per wheel command; starts at 0, limit MSG_COUNT
 K_SEM_DEFINE(mySem_Wheels, 0, MSG_COUNT);
 
-volatile uint8_t rx_data = 0;
-volatile uint8_t prev_num = 0;
-volatile uint8_t has_prev = 0;
-
-// coordinates
-typedef struct {
-    uint8_t x;
-    uint8_t y;
-} myDataPkt;
-
 // One packet deep. The UART1 interrupt puts, app_main gets.
 K_MSGQ_DEFINE(coordMsg,
-              (zpp::MsgQueue<myDataPkt, MSG_COUNT>::kMessageSize), MSG_COUNT, 1);
+              (zpp::MsgQueue<logic::Packet, MSG_COUNT>::kMessageSize), MSG_COUNT, 1);
+
+static constinit logic::BytePairing byte_pairing;
 
 static constinit const zpp::Event moving_event{moving_flag};
 static constinit const zpp::Event finish_tone_event{finish_tone_flag};
@@ -114,13 +106,13 @@ static constinit const zpp::Event main_event{main_flag};
 static constinit const zpp::Event wheel_control_event{wheel_control_flag};
 static constinit const zpp::Mutex buzzer_mutex{buzzerMutex};
 static constinit const zpp::Semaphore wheels_semaphore{mySem_Wheels};
-static constinit const zpp::MsgQueue<myDataPkt, MSG_COUNT> coord_queue{coordMsg};
+static constinit const zpp::MsgQueue<logic::Packet, MSG_COUNT> coord_queue{coordMsg};
 
 
 // can avoid two different functions for red LED since only delay changes
 static constexpr Hertz motor_frequency{250};
-volatile uint8_t r = 0;//myRXData.x - 110 ;
-volatile uint8_t l = 0; //(myRXData.y - 110);
+static constinit volatile uint8_t r = 0;//myRXData.x - 110 ;
+static constinit volatile uint8_t l = 0; //(myRXData.y - 110);
 
 static constexpr std::array<Note, 2> melody_connecting = {Note::a, Note::g};
 static constexpr std::array<Note, 11> melody_connected = {
@@ -195,7 +187,7 @@ static constinit const zpp::PwmChannel buzzer_pwm{
         PWM_DT_SPEC_GET_BY_NAME(USER_NODE, buzzer)};
 
 // Last period given to the buzzer, in timer counts. Silence keeps it and sets the pulse to 0.
-static uint32_t buzzer_period;
+static constinit uint32_t buzzer_period;
 
 // The GPIO driver sets the port clock, the pin mux and the direction. All LEDs start off.
 void initGPIO(void) {
@@ -226,20 +218,11 @@ void uart1_isr(const struct device *dev, void *user_data) {
         if (uart_fifo_read(dev, &byte, 1) != 1) {
             break;
         }
-        rx_data = byte;
 
-        if (has_prev == 1) {
-            has_prev = 0;
-            myDataPkt myData;
-            myData.x = prev_num;
-            myData.y = rx_data;
-
-            coord_queue.try_put(myData);
+        logic::Packet packet;
+        if (byte_pairing.feed(byte, packet)) {
+            coord_queue.try_put(packet);
             main_event.post(0x0001);
-
-        } else {
-            prev_num = rx_data;
-            has_prev = 1;
         }
     }
 }
@@ -390,222 +373,234 @@ K_THREAD_DEFINE(green_tid, THREAD_STACK_SIZE, green_thread, NULL, NULL, NULL,
                 NORMAL_PRIORITY, 0, SYS_FOREVER_MS);
 
 
+static void play_connected_tone(int &index) {
+    // connected only after both connecting tone and green led flashed twice!
+    zpp::LockGuard lock(buzzer_mutex);
+
+    index = (index + 1) % static_cast<int>(melody_connected.size());
+    generateSound(note_frequency(melody_connected[index]));
+    k_msleep(1000);
+}
+
 void connected_tone_thread(void *argument, void *unused2, void *unused3) {
-    //...
     int i = 0;
     for (;;) {
-        // connected only after both connecting tone and green led flashed twice!
-        {
-            zpp::LockGuard lock(buzzer_mutex);
-
-            i = (i + 1) % static_cast<int>(melody_connected.size());
-            generateSound(note_frequency(melody_connected[i]));
-            k_msleep(1000);
-        }
+        play_connected_tone(i);
     }
 }
 
-void finish_tone_thread(void *argument, void *unused2, void *unused3) {
-    //...
-    for (;;) {
-        finish_tone_event.wait_safe(0x0001, false, K_FOREVER);
-        {
-            zpp::LockGuard lock(buzzer_mutex);
+static void play_finish_tone_once() {
+    finish_tone_event.wait_safe(0x0001, false, K_FOREVER);
+    zpp::LockGuard lock(buzzer_mutex);
 
-            generateSound(Hertz{0});
-            k_msleep(500);
-            for (size_t i = 0; i < melody_finish.size(); i++) {
-                generateSound(note_frequency(melody_finish[i]));
-                k_msleep(500);
-            }
-            generateSound(Hertz{0});
-            k_msleep(500);
-        }
+    generateSound(Hertz{0});
+    k_msleep(500);
+    for (size_t i = 0; i < melody_finish.size(); i++) {
+        generateSound(note_frequency(melody_finish[i]));
+        k_msleep(500);
+    }
+    generateSound(Hertz{0});
+    k_msleep(500);
+}
+
+void finish_tone_thread(void *argument, void *unused2, void *unused3) {
+    for (;;) {
+        play_finish_tone_once();
+    }
+}
+
+static void green_led_step(int &index) {
+    if (moving_event.test(0x0000001) == 0x0000001) {
+        led_control(LedColor::Green, LedState::Off);
+        k_msleep(1000);
+        index = (index + 1) % 8;
+        green_LED[index].set(true);
+        k_msleep(1000);
+    } else {
+        // always on
+        led_control(LedColor::Green, LedState::On);
     }
 }
 
 void green_thread(void *argument, void *unused2, void *unused3) {
-    //...
     int i = 0;
     for (;;) {
-        if (moving_event.test(0x0000001) == 0x0000001) {
-            led_control(LedColor::Green, LedState::Off);
-            k_msleep(1000);
-            i = (i + 1) % 8;
-            green_LED[i].set(true);
-            k_msleep(1000);
-        } else {
-            // always on
-            led_control(LedColor::Green, LedState::On);
-        }
+        green_led_step(i);
     }
+}
+
+static void red_led_step() {
+    const bool moving = moving_event.test(0x0000001) == 0x0000001;
+    const uint32_t delay = moving ? 500 : 250;
+
+    led_control(LedColor::Red, LedState::On);
+    k_msleep(delay);
+    led_control(LedColor::Red, LedState::Off);
+    k_msleep(delay);
 }
 
 void red_thread(void *argument, void *unused2, void *unused3) {
-    // ...
-    uint32_t delay;
     for (;;) {
-        if (moving_event.test(0x0000001) == 0x0000001) {
-            delay = 500;
-        } else {
-            delay = 250;
-        }
-        led_control(LedColor::Red, LedState::On);
-        k_msleep(delay);
-        led_control(LedColor::Red, LedState::Off);
-        k_msleep(delay);
+        red_led_step();
     }
+}
+
+static void connecting_tone_once() {
+    connecting_tone_event.wait_safe(0x0001, false, K_FOREVER);
+
+    {
+        zpp::LockGuard lock(buzzer_mutex);
+
+        // total 2 * 1750 + 500 = 4000 ticks
+        for (size_t i = 0; i < melody_connecting.size(); i++) {
+            generateSound(note_frequency(melody_connecting[i]));
+            k_msleep(1750);
+        }
+        generateSound(Hertz{0});
+        k_msleep(500);
+    }
+
+    // Set up the threads in connected state and terminate itself
+    k_thread_start(connected_tone_tid);
+    // A finish-tone request sent before this point is dropped, as it was
+    // when the finish tone thread did not exist yet.
+    finish_tone_event.clear(0x0001);
+    k_thread_start(finish_tone_tid);
 }
 
 void connecting_tone_thread(void *argument, void *unused2, void *unused3) {
-    //...
     for (;;) {
-        connecting_tone_event.wait_safe(0x0001, false, K_FOREVER);
-
-        {
-            zpp::LockGuard lock(buzzer_mutex);
-
-            // total 2 * 1750 + 500 = 4000 ticks
-            for (size_t i = 0; i < melody_connecting.size(); i++) {
-                generateSound(note_frequency(melody_connecting[i]));
-                k_msleep(1750);
-            }
-            generateSound(Hertz{0});
-            k_msleep(500);
-        }
-
-        // Set up the threads in connected state and terminate itself
-        k_thread_start(connected_tone_tid);
-        // A finish-tone request sent before this point is dropped, as it was
-        // when the finish tone thread did not exist yet.
-        finish_tone_event.clear(0x0001);
-        k_thread_start(finish_tone_tid);
+        connecting_tone_once();
         return;
     }
 }
 
 
+static void connecting_flash_once() {
+    connecting_flash_event.wait_safe(0x0001, false, K_FOREVER);
+
+    // flash twice, total 2 * 2 * 1000 = 4000 ticks
+    for (size_t i = 0; i < 2; i++) {
+        led_control(LedColor::Green, LedState::On);
+        k_msleep(1000);
+        led_control(LedColor::Green, LedState::Off);
+        k_msleep(1000);
+    }
+
+    // Set up the threads in connected state and terminate itself
+    k_thread_start(red_tid);
+    k_thread_start(green_tid);
+}
+
 void connecting_flash_thread(void *argument, void *unused2, void *unused3) {
-    //...
     for (;;) {
-        connecting_flash_event.wait_safe(0x0001, false, K_FOREVER);
-
-        // flash twice, total 2 * 2 * 1000 = 4000 ticks
-        for (size_t i = 0; i < 2; i++) {
-            led_control(LedColor::Green, LedState::On);
-            k_msleep(1000);
-            led_control(LedColor::Green, LedState::Off);
-            k_msleep(1000);
-        }
-
-        // Set up the threads in connected state and terminate itself
-        k_thread_start(red_tid);
-        k_thread_start(green_tid);
+        connecting_flash_once();
         return;
+    }
+}
+
+static void apply_wheel_command() {
+    if (wheel_control_event.test(0x0001)) {
+        wheel_control_event.clear(0x0001);
+
+        //Right drive (Back)
+        movePWM0_CH2(DutyPercent{0});
+        movePWM0_CH5(DutyPercent{0});
+        //Right Drive(Front)
+        movePWM0_CH3(DutyPercent{r});
+        movePWM0_CH1(DutyPercent{r});
+    } else if (wheel_control_event.test(0x0002)) {
+        wheel_control_event.clear(0x0002);
+
+        //Right drive (Back)
+        movePWM0_CH2(DutyPercent{r});
+        movePWM0_CH5(DutyPercent{r});
+        //Right Drive(Front)
+        movePWM0_CH3(DutyPercent{0});
+        movePWM0_CH1(DutyPercent{0});
+    }
+
+    if (wheel_control_event.test(0x0004)) {
+        wheel_control_event.clear(0x0004);
+
+        // move
+        //Left Drive
+        movePWM2_CH1(DutyPercent{l});
+        movePWM0_CH0(DutyPercent{l});
+        // left drive
+        movePWM2_CH0(DutyPercent{0});
+        movePWM0_CH4(DutyPercent{0});
+    } else if (wheel_control_event.test(0x0008)) {
+        wheel_control_event.clear(0x0008);
+
+        //Left Drive
+        movePWM2_CH1(DutyPercent{0});
+        movePWM0_CH0(DutyPercent{0});
+        // left drive
+        movePWM2_CH0(DutyPercent{l});
+        movePWM0_CH4(DutyPercent{l});
     }
 }
 
 void wheel_control_thread(void *argument, void *unused2, void *unused3) {
-    //...
-
     for (;;) {
         wheels_semaphore.take(K_FOREVER);
-        if (wheel_control_event.test(0x0001)) {
-            wheel_control_event.clear(0x0001);
+        apply_wheel_command();
+    }
+}
 
-            //Right drive (Back)
-            movePWM0_CH2(DutyPercent{0});
-            movePWM0_CH5(DutyPercent{0});
-            //Right Drive(Front)
-            movePWM0_CH3(DutyPercent{r});
-            movePWM0_CH1(DutyPercent{r});
-        } else if (wheel_control_event.test(0x0002)) {
-            wheel_control_event.clear(0x0002);
+static void handle_coordinate(const logic::Packet &packet) {
+    const uint8_t x = packet.x;
+    const uint8_t y = packet.y;
+    const logic::Command command = logic::decode_command(x, y);
 
-            //Right drive (Back)
-            movePWM0_CH2(DutyPercent{r});
-            movePWM0_CH5(DutyPercent{r});
-            //Right Drive(Front)
-            movePWM0_CH3(DutyPercent{0});
-            movePWM0_CH1(DutyPercent{0});
+    if (command == logic::Command::Connect) {
+        connecting_tone_event.post(0x0001);
+        connecting_flash_event.post(0x0001);
+    } else if (command == logic::Command::Finish) {
+        // press music icon to play finish tone
+        finish_tone_event.post(0x0001);
+    } else {
+        const logic::AxisDrive left = logic::decode_axis(x);
+        const logic::AxisDrive right = logic::decode_axis(y);
+        l = left.active ? 1 : 0;
+        r = right.active ? 1 : 0;
+        // Start of Wheel_control
+        if (l == 0 && r == 0) {
+            moving_event.clear(0x0000001);
+            wheel_control_event.post(0x0001 | 0x0004);
+        } else {
+            moving_event.post(0x0000001);
+            if (r == 1) {
+                //for Right
+                r = right.duty.value();
+                if (right.above_midpoint) {
+                    wheel_control_event.post(0x0001);
+                } else {
+                    wheel_control_event.post(0x0002);
+                }
+            }
+
+            if (l == 1) {
+                //for left
+                l = left.duty.value();
+                if (left.above_midpoint) {
+                    wheel_control_event.post(0x0004);
+                } else {
+                    wheel_control_event.post(0x0008);
+                }
+            }
         }
-
-        if (wheel_control_event.test(0x0004)) {
-            wheel_control_event.clear(0x0004);
-
-            // move
-            //Left Drive
-            movePWM2_CH1(DutyPercent{l});
-            movePWM0_CH0(DutyPercent{l});
-            // left drive
-            movePWM2_CH0(DutyPercent{0});
-            movePWM0_CH4(DutyPercent{0});
-        } else if (wheel_control_event.test(0x0008)) {
-            wheel_control_event.clear(0x0008);
-
-            //Left Drive
-            movePWM2_CH1(DutyPercent{0});
-            movePWM0_CH0(DutyPercent{0});
-            // left drive
-            movePWM2_CH0(DutyPercent{l});
-            movePWM0_CH4(DutyPercent{l});
-        }
+        wheels_semaphore.give();
     }
 }
 
 void app_main(void *argument, void *unused2, void *unused3) {
-
-    // ...
-    myDataPkt myRXData;
-    uint8_t x;
-    uint8_t y;
     for (;;) {
         main_event.wait_safe(0x0001, false, K_FOREVER);
-        coord_queue.get(myRXData, K_FOREVER);
-				x = myRXData.x;
-				y = myRXData.y;
-        const logic::Command command = logic::decode_command(x, y);
-        if (command == logic::Command::Connect) {
-            connecting_tone_event.post(0x0001);
-            connecting_flash_event.post(0x0001);
-        } else if (command == logic::Command::Finish) {
-            // press music icon to play finish tone
-            finish_tone_event.post(0x0001);
-        } else {
-            const logic::AxisDrive left = logic::decode_axis(x);
-            const logic::AxisDrive right = logic::decode_axis(y);
-            l = left.active ? 1 : 0;
-            r = right.active ? 1 : 0;
-            // Start of Wheel_control
-            if (l == 0 && r == 0) {
-                moving_event.clear(0x0000001);
-                wheel_control_event.post(0x0001 | 0x0004);
-            } else {
-                moving_event.post(0x0000001);
-                if (r == 1) {
-                    //for Right
-                    r = right.duty.value();
-                    if (right.above_midpoint) {
-                        wheel_control_event.post(0x0001);
-                    } else {
-                        wheel_control_event.post(0x0002);
-                    }
-                }
-
-                if (l == 1) {
-                    //for left
-                    l = left.duty.value();
-                    if (left.above_midpoint) {
-                        wheel_control_event.post(0x0004);
-                    } else {
-                        wheel_control_event.post(0x0008);
-                    }
-                }
-            }
-            wheels_semaphore.give();
-        }
-
-
+        logic::Packet packet;
+        coord_queue.get(packet, K_FOREVER);
+        handle_coordinate(packet);
     }
 }
 
