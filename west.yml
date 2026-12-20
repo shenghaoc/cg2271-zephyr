@@ -1,0 +1,15 @@
+manifest:
+  remotes:
+    - name: zephyrproject-rtos
+      url-base: https://github.com/zephyrproject-rtos
+
+  projects:
+    - name: zephyr
+      remote: zephyrproject-rtos
+      revision: v4.5.1
+      import:
+        # Only the modules this board's build needs. Keeping the manifest
+        # narrow makes the CI workspace smaller and quicker to fetch.
+        name-allowlist:
+          - cmsis_6
+          - hal_nxp
