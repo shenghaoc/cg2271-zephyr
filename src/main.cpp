@@ -32,14 +32,18 @@
 // UART1: RX on Port E Pin 1 at 9600 baud, set in boards/frdm_kl25z.overlay
 static const struct device *const uart1_dev = DEVICE_DT_GET(DT_NODELABEL(uart1));
 
-#define c 261
-#define d 294
-#define e 329
-#define f 349
-#define g 392
-#define a 440
-#define b 493
-#define C 523
+// Note frequencies in hertz. The old single-letter macros collided with
+// names used by the C++ headers.
+enum class Note : uint32_t {
+    c = 261,
+    d = 294,
+    e = 329,
+    f = 349,
+    g = 392,
+    a = 440,
+    b = 493,
+    C = 523,
+};
 
 
 // Bit 0 is set while the car is moving. The LED threads read it.
@@ -86,9 +90,12 @@ volatile uint32_t motor_frequency = 250;
 volatile uint8_t r = 0;//myRXData.x - 110 ;
 volatile uint8_t l = 0; //(myRXData.y - 110);
 
-int melody_connecting[] = {a, g};
-int melody_connected[] = {C, b, g, C, b, e, C, c, g, a, C};
-int melody_finish[] = {g, a};
+int melody_connecting[] = {static_cast<int>(Note::a), static_cast<int>(Note::g)};
+int melody_connected[] = {static_cast<int>(Note::C), static_cast<int>(Note::b), static_cast<int>(Note::g),
+                          static_cast<int>(Note::C), static_cast<int>(Note::b), static_cast<int>(Note::e),
+                          static_cast<int>(Note::C), static_cast<int>(Note::c), static_cast<int>(Note::g),
+                          static_cast<int>(Note::a), static_cast<int>(Note::C)};
+int melody_finish[] = {static_cast<int>(Note::g), static_cast<int>(Note::a)};
 
 static const struct gpio_dt_spec red_LED[] = {
         DT_FOREACH_PROP_ELEM_SEP(USER_NODE, red_gpios, GPIO_DT_SPEC_GET_BY_IDX, (,))
@@ -261,14 +268,14 @@ void movePWM2_CH1(int duty_cycle) {
 // Start every output at 0% duty, so the motor and buzzer pins are driven low from
 // the start, as they were when the register code set every CnV to 0.
 void initPWM(void) {
-    for (int i = 0; i < ARRAY_SIZE(pwm0_ch); i++) {
+    for (size_t i = 0; i < ARRAY_SIZE(pwm0_ch); i++) {
         if (!pwm_is_ready_dt(&pwm0_ch[i])) {
             return;
         }
         movePWM(&pwm0_ch[i], 0);
     }
 
-    for (int i = 0; i < ARRAY_SIZE(pwm2_ch); i++) {
+    for (size_t i = 0; i < ARRAY_SIZE(pwm2_ch); i++) {
         if (!pwm_is_ready_dt(&pwm2_ch[i])) {
             return;
         }
@@ -278,7 +285,7 @@ void initPWM(void) {
     if (!pwm_is_ready_dt(&buzzer_pwm)) {
         return;
     }
-    buzzer_period = modValue(&buzzer_pwm, a);
+    buzzer_period = modValue(&buzzer_pwm, static_cast<int>(Note::a));
     generateSound(0);
 }
 
