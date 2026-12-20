@@ -35,3 +35,7 @@ target_sources(app PRIVATE
 # car_main(); the test suite calls it once, as the kernel would.
 set_source_files_properties(${APP_ROOT}/src/main.c PROPERTIES COMPILE_DEFINITIONS main=car_main)
 
+# Test-only: observe the firmware's failed k_msgq_put(..., K_NO_WAIT) on the
+# depth-1 coordMsg queue and prove a missing finish tone was a real drop.
+target_link_options(app PUBLIC -Wl,--wrap=z_impl_k_msgq_put)
+

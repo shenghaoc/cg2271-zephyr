@@ -58,6 +58,7 @@ TRAJECTORY_HEADER = (
 
 _RESULT_RE = re.compile(r"^(?:straight|turn90|slalom|uturn),[A-Z],")
 _TRAJ_RE = re.compile(r"^traj,")
+_DROP_RE = re.compile(r"finish command dropped by the depth-1")
 
 
 def _run_job(job):
@@ -165,9 +166,12 @@ def main(argv=None):
     started = time.monotonic()
     result_lines = []
     trajectory_lines = []
+    finish_queue_drops = 0
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         for index, out in enumerate(pool.map(_run_job, tasks), start=1):
             variant, course, reaction_ms, bt_delay_ms, p_drop, trajectory, stdout = out
+            if _DROP_RE.search(stdout):
+                finish_queue_drops += 1
             if trajectory:
                 lines = _trajectory_lines(stdout)
                 if not lines:
@@ -210,6 +214,10 @@ def main(argv=None):
     print(
         f"wrote {len(result_lines)} matrix rows and {traj_tasks} trajectory runs "
         f"to {args.out_dir} in {elapsed:.1f} s",
+        flush=True,
+    )
+    print(
+        f"finish-code drops from the one-deep coordMsg queue: {finish_queue_drops}",
         flush=True,
     )
 

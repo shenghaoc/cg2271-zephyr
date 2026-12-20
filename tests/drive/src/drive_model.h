@@ -45,5 +45,8 @@ void drive_sim_force_timeout(void);
 
 const struct drive_result *drive_sim_result(void);
 
+const char *drive_variant_name(void);
+bool drive_buzzer_tone_seen(void);
+bool drive_buzzer_saw_finish(int64_t since_ms);
 
 #endif /* DRIVE_MODEL_H_ */

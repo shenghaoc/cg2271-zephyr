@@ -112,7 +112,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.run == 'true'
         run: python3 -m pip install -q numpy matplotlib
 
-      - name: Build the drive binary (twister --build-only)
+      - name: Build the three drive binaries (twister --build-only)
         if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.run == 'true'
         run: |
           "$ZEPHYR_BASE/scripts/twister" -T tests/drive -p native_sim \
@@ -121,17 +121,24 @@ jobs:
       - name: Run the drivability sweep
         if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.run == 'true'
         run: |
-          exe=$(find twister-out/drive-build -name zephyr.exe | head -n 1)
-          test -n "$exe"
-          python3 scripts/drive_sweep.py --out-dir drivability-results "$exe"
+          a=$(find twister-out/drive-build -path '*cg2271.drive.default.a*' -name zephyr.exe | head -n 1)
+          b=$(find twister-out/drive-build -path '*cg2271.drive.default.b*' -name zephyr.exe | head -n 1)
+          c=$(find twister-out/drive-build -path '*cg2271.drive.default.c*' -name zephyr.exe | head -n 1)
+          test -n "$a" -a -n "$b" -a -n "$c"
+          python3 scripts/drive_sweep.py --out-dir drivability-results "$a" "$b" "$c"
 
       - name: Plot the sweep
         if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.run == 'true'
         run: |
-          python3 scripts/plot_drive.py drivability-results/drive-sweep.csv \
-            --trajectories drivability-results/drive-trajectories.csv \
-            --traj-variant A --traj-reaction 250 --traj-delay 100 --traj-pdrop 0 \
-            --out-dir drivability-results
+          for variant in A B C; do
+            python3 scripts/plot_drive.py drivability-results/drive-sweep.csv \
+              --trajectories drivability-results/drive-trajectories.csv \
+              --traj-variant "$variant" --traj-reaction 250 --traj-delay 100 --traj-pdrop 0 \
+              --out-dir "drivability-results/trajectories-$variant"
+          done
+          cp "drivability-results/trajectories-A/finish-rate.png" drivability-results/finish-rate.png
+          cp "drivability-results/trajectories-A/wall-hits.png" drivability-results/wall-hits.png
+          cp "drivability-results/trajectories-A/trajectories.png" drivability-results/trajectories.png
 
       - name: Upload sweep CSV, trajectories and plots
         if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.run == 'true'

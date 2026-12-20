@@ -35,6 +35,17 @@
 #define SIM_HUMAN_PRIO 6
 #define SIM_CAR_PRIO 7
 
+#if defined(CONFIG_CAR_PROTOCOL_BUTTONS)
+#define SIM_UI_BUTTONS 1
+#define SIM_UI_VARIANT "C"
+#elif defined(CONFIG_CAR_PROTOCOL_JOYSTICK)
+#define SIM_UI_JOYSTICK 1
+#define SIM_UI_VARIANT "B"
+#else
+#define SIM_UI_TWIN_SLIDERS 1
+#define SIM_UI_VARIANT "A"
+#endif
+
 #define SIM_PI 3.14159265358979323846
 
 /* ---- Shared state ------------------------------------------------------ */
@@ -49,10 +60,9 @@ struct drive_pose_sample {
 struct drive_link_packet {
 	bool used;
 	bool started;
-	uint8_t x;
-	uint8_t y;
-	bool drop_x;
-	bool drop_y;
+	uint8_t len;
+	uint8_t data[2];
+	bool drop[2];
 	int64_t due_ms;
 };
 
@@ -140,6 +150,17 @@ static const struct device *const sim_uart1 = DEVICE_DT_GET(DT_NODELABEL(uart1))
 
 static uint32_t pwm_period[3][6];
 static uint32_t pwm_pulse[3][6];
+static volatile bool buzzer_tone_seen;
+
+struct drive_buzzer_write {
+	int64_t t_ms;
+	uint32_t period;
+	uint32_t pulse;
+};
+#define SIM_BUZZER_HISTORY 128
+static struct drive_buzzer_write buzzer_history[SIM_BUZZER_HISTORY];
+static int buzzer_history_head;
+static int buzzer_history_count;
 
 static int tpm_index(const struct device *dev)
 {
@@ -166,6 +187,24 @@ static int drive_pwm_record(const struct device *dev, uint32_t channel, uint32_t
 		pwm_period[idx][channel] = period;
 		pwm_pulse[idx][channel] = pulse;
 	}
+	if (idx == 1 && channel == 0) {
+		struct drive_buzzer_write *w;
+
+		if (pulse > 0) {
+			buzzer_tone_seen = true;
+		}
+		if (buzzer_history_count < SIM_BUZZER_HISTORY) {
+			w = &buzzer_history[(buzzer_history_head + buzzer_history_count) %
+					    SIM_BUZZER_HISTORY];
+			buzzer_history_count++;
+		} else {
+			w = &buzzer_history[buzzer_history_head];
+			buzzer_history_head = (buzzer_history_head + 1) % SIM_BUZZER_HISTORY;
+		}
+		w->t_ms = k_uptime_get();
+		w->period = period;
+		w->pulse = pulse;
+	}
 	irq_unlock(key);
 	return 0;
 }
@@ -176,8 +215,43 @@ void drive_pwm_attach(void)
 
 	memset(pwm_period, 0, sizeof(pwm_period));
 	memset(pwm_pulse, 0, sizeof(pwm_pulse));
+	buzzer_tone_seen = false;
+	buzzer_history_head = 0;
+	buzzer_history_count = 0;
 	irq_unlock(key);
 	fake_pwm_set_cycles_fake.custom_fake = drive_pwm_record;
+}
+
+bool drive_buzzer_tone_seen(void)
+{
+	return buzzer_tone_seen;
+}
+
+/*
+ * The finish melody is silence, G 392 Hz, A 440 Hz, each held for 500 ms.
+ * The continuous connected melody also contains G then A, but holds every
+ * note for 1000 ms.  Look for the G -> A pair with the finish-tone 500 ms
+ * spacing after since_ms (fake timer runs at 375000 Hz).
+ */
+bool drive_buzzer_saw_finish(int64_t since_ms)
+{
+	const uint32_t g_period = 375000u / 392u - 1u;
+	const uint32_t a_period = 375000u / 440u - 1u;
+
+	for (int i = 0; i + 1 < buzzer_history_count; i++) {
+		int a_idx = (buzzer_history_head + i) % SIM_BUZZER_HISTORY;
+		int b_idx = (buzzer_history_head + i + 1) % SIM_BUZZER_HISTORY;
+		const struct drive_buzzer_write *a = &buzzer_history[a_idx];
+		const struct drive_buzzer_write *b = &buzzer_history[b_idx];
+		int64_t gap = b->t_ms - a->t_ms;
+
+		if (a->t_ms >= since_ms && a->pulse > 0 && b->pulse > 0 &&
+		    a->period == g_period && b->period == a_period && gap >= 300 &&
+		    gap <= 800) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static double duty_of(int tpm, int channel)
@@ -476,6 +550,7 @@ static bool history_lookup(int64_t t_ms, struct drive_pose_sample *out)
 
 /* ---- Bluetooth link ---------------------------------------------------- */
 
+#if !defined(SIM_UI_BUTTONS)
 static void link_drop(int64_t now)
 {
 	k_spinlock_key_t key = k_spin_lock(&g_lock);
@@ -491,14 +566,14 @@ static void link_drop(int64_t now)
 	}
 	k_spin_unlock(&g_lock, key);
 }
+#endif
 
 /*
- * Every byte may be dropped.  A drop shifts the firmware's two-byte pairing
- * by one byte (has_prev never resyncs): the next pairs are (y, x) of
- * neighbouring packets.  An odd number of drops means the pairing phase is
- * shifted, which is what the swapped_ms metric times.
+ * Queue a packet.  For A and B a dropped byte shifts the firmware's
+ * two-byte pairing (has_prev never resyncs); for C each byte is a complete
+ * command, so a loss is just a lost command and there is no pairing phase.
  */
-static void link_send(uint8_t x, uint8_t y)
+static void link_send_bytes(const uint8_t *bytes, uint8_t len)
 {
 	struct drive_link_packet pkt = {0};
 	int64_t now = k_uptime_get();
@@ -506,14 +581,19 @@ static void link_send(uint8_t x, uint8_t y)
 	k_spinlock_key_t key;
 	int slot = -1;
 
+	if (len > 2) {
+		return;
+	}
 	if (g.cfg.bt_jitter_ms > 0) {
 		jitter = drive_rng_u32(&link_rng) % (uint32_t)(g.cfg.bt_jitter_ms + 1);
 	}
-	pkt.x = x;
-	pkt.y = y;
+	pkt.len = len;
+	for (uint8_t i = 0; i < len; i++) {
+		pkt.data[i] = bytes[i];
+		pkt.drop[i] =
+			(drive_rng_u32(&link_rng) % 1000u) < (uint32_t)g.cfg.p_drop_permille;
+	}
 	pkt.due_ms = now + g.cfg.bt_delay_ms + (int64_t)jitter;
-	pkt.drop_x = (drive_rng_u32(&link_rng) % 1000u) < (uint32_t)g.cfg.p_drop_permille;
-	pkt.drop_y = (drive_rng_u32(&link_rng) % 1000u) < (uint32_t)g.cfg.p_drop_permille;
 	pkt.used = true;
 
 	key = k_spin_lock(&g_lock);
@@ -588,7 +668,7 @@ static void drive_car_thread(void *a, void *b, void *c)
 		history_push(now, x, y, theta);
 
 		if (g.cfg.trajectory) {
-			printk("traj,%s,A,%d,%d,%d,%d,%lld,%d,%d,%d,%d,%d\n",
+			printk("traj,%s," SIM_UI_VARIANT ",%d,%d,%d,%d,%lld,%d,%d,%d,%d,%d\n",
 			       g.course->name, g.cfg.reaction_ms, g.cfg.bt_delay_ms,
 			       g.cfg.p_drop_permille, g.cfg.seed,
 			       (long long)(now - g.sim_start_ms),
@@ -637,6 +717,7 @@ static void drive_car_thread(void *a, void *b, void *c)
 
 /* ---- Human model ------------------------------------------------------- */
 
+#if !defined(SIM_UI_BUTTONS)
 static double gauss_noise(void)
 {
 	double n = drive_rng_gauss(&human_rng);
@@ -653,6 +734,7 @@ static int slider_byte(double command)
 
 	return (int)lround(clampd(v, 2.0, 255.0));
 }
+#endif
 
 /*
  * Human path follower.  Pure pursuit on the course's waypoint path, using
@@ -663,9 +745,11 @@ static int slider_byte(double command)
 static void drive_human_thread(void *a, void *b, void *c)
 {
 	double progress = 0.0;
+#if defined(SIM_UI_TWIN_SLIDERS)
 	bool left_touched = false;
 	bool right_touched = false;
 	bool left_first = g.first_touch_left;
+#endif
 	int64_t next = g.human_start_ms;
 
 	ARG_UNUSED(a);
@@ -676,10 +760,7 @@ static void drive_human_thread(void *a, void *b, void *c)
 		struct drive_pose_sample pose = {0};
 		struct drive_point target;
 		double s_lo, s_hi, dist, s_closest, s_target;
-		double dx, dy, d, alpha, kappa, v_actual, omega, diff, turn;
-		double left_cmd, right_cmd;
-		int left_byte, right_byte;
-		uint8_t out_x, out_y;
+		double dx, dy, d, alpha, kappa, v_actual, omega, diff, turn, v_cmd;
 		int64_t now;
 
 		now = k_uptime_get();
@@ -737,36 +818,83 @@ static void drive_human_thread(void *a, void *b, void *c)
 		}
 
 		/* Normalised speed command [0, 1], then split the differential. */
-		v_actual = DRIVE_CRUISE_COMMAND * 0.63 * DRIVE_MAX_SPEED_MPS;
+		v_cmd = DRIVE_CRUISE_COMMAND;
+		v_actual = v_cmd * 0.63 * DRIVE_MAX_SPEED_MPS;
 		omega = v_actual * kappa;
 		diff = omega * DRIVE_TRACK_WIDTH_M / 2.0;
 		turn = -diff / (0.63 * DRIVE_MAX_SPEED_MPS);
-		left_cmd = clampd(DRIVE_CRUISE_COMMAND + turn, -1.0, 1.0);
-		right_cmd = clampd(DRIVE_CRUISE_COMMAND - turn, -1.0, 1.0);
 
-		left_byte = slider_byte(left_cmd);
-		right_byte = slider_byte(right_cmd);
+#if defined(SIM_UI_BUTTONS)
+		{
+			uint8_t command;
 
-		/*
-		 * Phone app first-touch bug: both slider values start at 0 while
-		 * the UI shows them at 128.  The first touch of one slider sends
-		 * that slider with the other side still 0; the other slider is
-		 * touched on the next update.
-		 */
-		if (!left_touched && !right_touched) {
-			if (left_first) {
-				left_touched = true;
+			/*
+			 * Variant C: bang-bang buttons.  Spin towards the
+			 * look-ahead point while the bearing error is large,
+			 * otherwise press forward; stop at the end of the path.
+			 */
+			if (progress >= g.path_length - DRIVE_FINISH_PROGRESS_MARGIN_M) {
+				command = 0x06; /* stop */
+			} else if (fabs(alpha) > DRIVE_BUTTON_TURN_RAD) {
+				command = (alpha > 0.0) ? 0x04 : 0x05; /* left / right */
 			} else {
+				command = 0x02; /* forward */
+			}
+			link_send_bytes(&command, 1);
+		}
+#elif defined(SIM_UI_JOYSTICK)
+		{
+			/*
+			 * Variant B: no mental mixing.  Send throttle = v and
+			 * turn separately and let the firmware mix them.  A
+			 * released (zero) command is the centred joystick:
+			 * 128,128, which is stop.
+			 */
+			int throttle_byte = slider_byte(v_cmd);
+			int turn_byte = slider_byte(turn);
+			uint8_t pkt[2];
+
+			if (v_cmd <= 1e-9 && fabs(turn) <= 1e-9) {
+				throttle_byte = 128;
+				turn_byte = 128;
+			}
+			pkt[0] = (uint8_t)throttle_byte;
+			pkt[1] = (uint8_t)turn_byte;
+			link_send_bytes(pkt, 2);
+		}
+#else
+		{
+			double left_cmd = clampd(v_cmd + turn, -1.0, 1.0);
+			double right_cmd = clampd(v_cmd - turn, -1.0, 1.0);
+			int left_byte = slider_byte(left_cmd);
+			int right_byte = slider_byte(right_cmd);
+			uint8_t out_x, out_y;
+			uint8_t pkt[2];
+
+			/*
+			 * Phone app first-touch bug: both slider values start at 0
+			 * while the UI shows them at 128.  The first touch of one
+			 * slider sends that slider with the other side still 0;
+			 * the other slider is touched on the next update.
+			 */
+			if (!left_touched && !right_touched) {
+				if (left_first) {
+					left_touched = true;
+				} else {
+					right_touched = true;
+				}
+			} else if (!left_touched) {
+				left_touched = true;
+			} else if (!right_touched) {
 				right_touched = true;
 			}
-		} else if (!left_touched) {
-			left_touched = true;
-		} else if (!right_touched) {
-			right_touched = true;
+			out_x = left_touched ? (uint8_t)left_byte : 0;
+			out_y = right_touched ? (uint8_t)right_byte : 0;
+			pkt[0] = out_x;
+			pkt[1] = out_y;
+			link_send_bytes(pkt, 2);
 		}
-		out_x = left_touched ? (uint8_t)left_byte : 0;
-		out_y = right_touched ? (uint8_t)right_byte : 0;
-		link_send(out_x, out_y);
+#endif
 
 		next += g.cfg.update_ms;
 		if (next <= now) {
@@ -810,7 +938,7 @@ static void drive_link_thread(void *a, void *b, void *c)
 			continue;
 		}
 
-		for (int i = 0; i < 2; i++) {
+		for (int i = 0; i < pkt.len; i++) {
 			bool drop;
 			uint8_t byte;
 
@@ -820,10 +948,12 @@ static void drive_link_thread(void *a, void *b, void *c)
 			if (g.done) {
 				break;
 			}
-			drop = (i == 0) ? pkt.drop_x : pkt.drop_y;
-			byte = (i == 0) ? pkt.x : pkt.y;
+			drop = pkt.drop[i];
+			byte = pkt.data[i];
 			if (drop) {
+#if !defined(SIM_UI_BUTTONS)
 				link_drop(k_uptime_get());
+#endif
 			} else {
 				(void)uart_emul_put_rx_data(sim_uart1, &byte, 1);
 			}
@@ -842,6 +972,11 @@ K_THREAD_DEFINE(drive_human_tid, SIM_HUMAN_STACK, drive_human_thread, NULL, NULL
 		SIM_HUMAN_PRIO, 0, SYS_FOREVER_MS);
 K_THREAD_DEFINE(drive_link_tid, SIM_LINK_STACK, drive_link_thread, NULL, NULL, NULL, SIM_LINK_PRIO,
 		0, SYS_FOREVER_MS);
+
+const char *drive_variant_name(void)
+{
+	return SIM_UI_VARIANT;
+}
 
 void drive_sim_start(const struct drive_config *config)
 {
@@ -868,8 +1003,20 @@ void drive_sim_start(const struct drive_config *config)
 	k_thread_start(drive_human_tid);
 	k_thread_start(drive_link_tid);
 
-	/* The app's "connect" button: two bytes, x = 0. */
-	link_send(0, 0);
+	/* The app's "connect" button: x = 0 (two bytes in A/B, one in C). */
+#if defined(SIM_UI_BUTTONS)
+	{
+		uint8_t connect = 0x00;
+
+		link_send_bytes(&connect, 1);
+	}
+#else
+	{
+		uint8_t connect[2] = {0x00, 0x00};
+
+		link_send_bytes(connect, 2);
+	}
+#endif
 }
 
 bool drive_sim_wait(int timeout_ms)
