@@ -4,6 +4,8 @@ common:
   timeout: 180
   platform_allow:
     - native_sim
+    # 64-bit host target used by the documented macOS Docker/OrbStack route
+    - native_sim/native/64
   integration_platforms:
     - native_sim
 
