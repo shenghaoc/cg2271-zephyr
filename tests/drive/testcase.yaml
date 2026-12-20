@@ -1,0 +1,15 @@
+common:
+  tags: cg2271_drivability
+  harness: ztest
+  timeout: 180
+  platform_allow:
+    - native_sim
+  integration_platforms:
+    - native_sim
+
+tests:
+  # Default run-time parameters: straight corridor, reaction 250 ms, zero
+  # Bluetooth delay and no byte loss.  This is the must-hold point; the
+  # other courses and parameter values are driven by scripts/drive_sweep.py.
+  cg2271.drive.default:
+    extra_configs: []
