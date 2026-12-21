@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Car command protocol choice shared by the firmware application Kconfig
+# (Kconfig) and the drivability test application (tests/drive/Kconfig).
+
+menu "Car command protocol"
+
+choice CAR_PROTOCOL
+	prompt "Phone app UI / packet decoder"
+	default CAR_PROTOCOL_TWIN_SLIDERS
+	help
+	  A: the current protocol, two sliders sending [left, right].
+	  B: one self-centring joystick sending [throttle, turn]; the firmware
+	     mixes them into left and right.
+	  C: discrete buttons sending one command code byte each.
+
+config CAR_PROTOCOL_TWIN_SLIDERS
+	bool "A: twin sliders [left, right] (current behaviour)"
+
+config CAR_PROTOCOL_JOYSTICK
+	bool "B: self-centring joystick [throttle, turn], mixed in firmware"
+
+config CAR_PROTOCOL_BUTTONS
+	bool "C: discrete button command codes (one byte each)"
+
+endchoice
+
+config CAR_PROTOCOL_BUTTON_DUTY_PERCENT
+	int "Discrete button PWM duty (%)"
+	default 30
+	range 1 63
+	depends on CAR_PROTOCOL_BUTTONS
+	help
+	  Fixed forward/back duty used by the button commands of variant C.
+	  It is an assumption, not a measurement.
+
+config CAR_PROTOCOL_BUTTON_TURN_DELTA_PERCENT
+	int "Button turn duty delta (%)"
+	default 5
+	range 1 30
+	depends on CAR_PROTOCOL_BUTTONS
+	help
+	  Variant C's left and right buttons steer while moving: one wheel
+	  runs at duty - delta and the other at duty + delta.  It is an
+	  assumption, not a measurement.
+
+endmenu

@@ -50,6 +50,13 @@
 /* Assumption: the run finishes when the follower's path progress is this
  * close to the end of the waypoint path. */
 #define DRIVE_FINISH_PROGRESS_MARGIN_M 0.30
+/*
+ * Assumption (variant C, bang-bang buttons): press left or right (a
+ * steering arc, see CONFIG_CAR_PROTOCOL_BUTTON_DUTY_PERCENT and
+ * CONFIG_CAR_PROTOCOL_BUTTON_TURN_DELTA_PERCENT) while the pure-pursuit bearing
+ * error exceeds this angle, otherwise press forward.
+ */
+#define DRIVE_BUTTON_TURN_RAD 0.20
 /* Assumption: the driver starts 100 ms after the 4 s connect tone ends. */
 #define DRIVE_CONNECT_CHIME_MS 4000
 #define DRIVE_START_AFTER_CONNECT_MS 100

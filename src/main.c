@@ -146,6 +146,15 @@ void uart1_isr(const struct device *dev, void *user_data) {
         if (uart_fifo_read(dev, &byte, 1) != 1) {
             break;
         }
+#if defined(CONFIG_CAR_PROTOCOL_BUTTONS)
+        // Variant C: each byte is one complete command code.
+        myDataPkt myData;
+        myData.x = byte;
+        myData.y = 0;
+        // Known bug: k_msgq_put(K_NO_WAIT) on the depth-1 queue fails but k_event_post still fires.
+        k_msgq_put(&coordMsg, &myData, K_NO_WAIT);
+        k_event_post(&main_flag, 0x0001);
+#else
         rx_data = byte;
 
         if (has_prev == 1) {
@@ -154,6 +163,7 @@ void uart1_isr(const struct device *dev, void *user_data) {
             myData.x = prev_num;
             myData.y = rx_data;
 
+            // Known bug: k_msgq_put(K_NO_WAIT) on the depth-1 queue fails but k_event_post still fires.
             k_msgq_put(&coordMsg, &myData, K_NO_WAIT);
             k_event_post(&main_flag, 0x0001);
 
@@ -161,6 +171,7 @@ void uart1_isr(const struct device *dev, void *user_data) {
             prev_num = rx_data;
             has_prev = 1;
         }
+#endif
     }
 }
 
@@ -487,6 +498,67 @@ void wheel_control_thread(void *argument, void *unused2, void *unused3) {
     }
 }
 
+#if defined(CONFIG_CAR_PROTOCOL_BUTTONS)
+// Variant C button commands: forward/back at one duty, left/right as
+// steering arcs (one wheel duty-delta, the other duty+delta).
+#define BUTTON_FORWARD_BYTE (128 + 2 * CONFIG_CAR_PROTOCOL_BUTTON_DUTY_PERCENT)
+#define BUTTON_REVERSE_BYTE (128 - 2 * CONFIG_CAR_PROTOCOL_BUTTON_DUTY_PERCENT)
+#define BUTTON_SLOW_BYTE \
+    (128 + 2 * (CONFIG_CAR_PROTOCOL_BUTTON_DUTY_PERCENT - CONFIG_CAR_PROTOCOL_BUTTON_TURN_DELTA_PERCENT))
+#define BUTTON_FAST_BYTE \
+    (128 + 2 * (CONFIG_CAR_PROTOCOL_BUTTON_DUTY_PERCENT + CONFIG_CAR_PROTOCOL_BUTTON_TURN_DELTA_PERCENT))
+#endif
+
+/*
+ * Apply a twin-slider command: x drives the left side, y the right side.
+ * This is the original variant A decoder, and is also the last stage of the
+ * joystick (B) and button (C) decoders.
+ */
+static void apply_twin_slider_command(uint8_t x, uint8_t y) {
+    l = 1;
+    r = 1;
+    // Start of Wheel_control
+    if (x > 0x71 && x < 0x8F) {
+        l = 0;
+    }
+    if (y > 0x71 && y < 0x8F) {
+        r = 0;
+    }
+
+    if (l == 0 && r == 0) {
+        k_event_clear(&moving_flag, 0x0000001);
+        k_event_post(&wheel_control_flag, 0x0001 | 0x0004);
+    } else {
+        k_event_post(&moving_flag, 0x0000001);
+        if (r == 1) {
+            //for Right
+            if (y > 128) {
+                r = y - 128;
+                r = r / 2;
+                k_event_post(&wheel_control_flag, 0x0001);
+            } else {
+                r = 128 - y;
+                r = r / 2;
+                k_event_post(&wheel_control_flag, 0x0002);
+            }
+        }
+
+        if (l == 1) {
+            //for left
+            if (x > 128) {
+                l = x - 128;
+                l = l / 2;
+                k_event_post(&wheel_control_flag, 0x0004);
+            } else {
+                l = 128 - x;
+                l = l / 2;
+                k_event_post(&wheel_control_flag, 0x0008);
+            }
+        }
+    }
+    k_sem_give(&mySem_Wheels);
+}
+
 void app_main(void *argument, void *unused2, void *unused3) {
 
     // ...
@@ -505,49 +577,47 @@ void app_main(void *argument, void *unused2, void *unused3) {
             // press music icon to play finish tone
             k_event_post(&finish_tone_flag, 0x0001);
         } else {
-
-            l = 1;
-            r = 1;
-            // Start of Wheel_control
-            if (x > 0x71 && x < 0x8F) {
-                l = 0;
+#if defined(CONFIG_CAR_PROTOCOL_BUTTONS)
+            // Variant C: each received byte is one command code.
+            switch (x) {
+            case 0x02: // forward
+                apply_twin_slider_command(BUTTON_FORWARD_BYTE, BUTTON_FORWARD_BYTE);
+                break;
+            case 0x03: // back
+                apply_twin_slider_command(BUTTON_REVERSE_BYTE, BUTTON_REVERSE_BYTE);
+                break;
+            case 0x04: // left: steer left while moving (left wheel slower)
+                apply_twin_slider_command(BUTTON_SLOW_BYTE, BUTTON_FAST_BYTE);
+                break;
+            case 0x05: // right: steer right while moving
+                apply_twin_slider_command(BUTTON_FAST_BYTE, BUTTON_SLOW_BYTE);
+                break;
+            case 0x06: // stop
+            default:   // unknown code: fail safe, stop
+                apply_twin_slider_command(128, 128);
+                break;
             }
-            if (y > 0x71 && y < 0x8F) {
-                r = 0;
-            }
+#elif defined(CONFIG_CAR_PROTOCOL_JOYSTICK)
+            // Variant B: x = throttle, y = turn; 128,128 = stop. Mix here.
+            {
+                int left = (int)x + (int)y - 128;
+                int right = (int)x - (int)y + 128;
 
-            if (l == 0 && r == 0) {
-                k_event_clear(&moving_flag, 0x0000001);
-                k_event_post(&wheel_control_flag, 0x0001 | 0x0004);
-            } else {
-                k_event_post(&moving_flag, 0x0000001);
-                if (r == 1) {
-                    //for Right
-                    if (y > 128) {
-                        r = y - 128;
-                        r = r / 2;
-                        k_event_post(&wheel_control_flag, 0x0001);
-                    } else {
-                        r = 128 - y;
-                        r = r / 2;
-                        k_event_post(&wheel_control_flag, 0x0002);
-                    }
+                if (left < 2) {
+                    left = 2;
+                } else if (left > 255) {
+                    left = 255;
                 }
-
-                if (l == 1) {
-                    //for left
-                    if (x > 128) {
-                        l = x - 128;
-                        l = l / 2;
-                        k_event_post(&wheel_control_flag, 0x0004);
-                    } else {
-                        l = 128 - x;
-                        l = l / 2;
-                        k_event_post(&wheel_control_flag, 0x0008);
-                    }
+                if (right < 2) {
+                    right = 2;
+                } else if (right > 255) {
+                    right = 255;
                 }
+                apply_twin_slider_command((uint8_t)left, (uint8_t)right);
             }
-            k_sem_give(&mySem_Wheels);
+#else
+            apply_twin_slider_command(x, y);
+#endif
         }
 
 

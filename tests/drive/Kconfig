@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Only the compiled-in car protocol choice and its button duty live in
+# Kconfig; scenario parameters are run-time (see src/drive_config.c).
+
+rsource "../../Kconfig.protocol"
+
+source "Kconfig.zephyr"

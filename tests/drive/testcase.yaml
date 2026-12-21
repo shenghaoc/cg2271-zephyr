@@ -8,8 +8,16 @@ common:
     - native_sim
 
 tests:
-  # Default run-time parameters: straight corridor, reaction 250 ms, zero
-  # Bluetooth delay and no byte loss.  This is the must-hold point; the
-  # other courses and parameter values are driven by scripts/drive_sweep.py.
-  cg2271.drive.default:
-    extra_configs: []
+  # One compiled-in car protocol per binary.  The run-time defaults are the
+  # straight corridor at reaction 250 ms, zero Bluetooth delay and no byte
+  # loss: that is the must-hold check inside test_drive.c.  Other scenario
+  # values are passed by scripts/drive_sweep.py after --testargs.
+  cg2271.drive.default.a:
+    extra_configs:
+      - CONFIG_CAR_PROTOCOL_TWIN_SLIDERS=y
+  cg2271.drive.default.b:
+    extra_configs:
+      - CONFIG_CAR_PROTOCOL_JOYSTICK=y
+  cg2271.drive.default.c:
+    extra_configs:
+      - CONFIG_CAR_PROTOCOL_BUTTONS=y
