@@ -64,3 +64,14 @@ CI (`.github/workflows/build.yml`) runs in the official Zephyr CI image
 (`ghcr.io/zephyrproject-rtos/ci:v0.29.4`), which provides SDK 1.0.1 and
 the host packages.  It creates a v4.5.1 west workspace narrowed to the
 modules this app needs, builds `frdm_kl25z` and runs both twister targets.
+
+## Drivability simulation
+
+`tests/drive` puts the real firmware in a closed loop with simple car,
+human and Bluetooth-link models on native_sim and measures how often a
+person gets round four simplified stand-in courses.  Scenario values are
+run-time `--testargs` parameters, one binary is built per car protocol, and
+`scripts/drive_sweep.py` plus `scripts/plot_drive.py` produce the CSV and
+plots.  The model, all of its assumptions, the latest results and local
+(Linux or macOS via Docker/OrbStack) run instructions are in
+[docs/drivability.md](docs/drivability.md).
